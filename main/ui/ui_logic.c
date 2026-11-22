@@ -110,8 +110,14 @@ static void clear_manual_flags(ui_model_t *ui) {
 static void on_short_press(ui_model_t *ui, machine_state_t state, operator_event_t *command) {
     switch (ui->screen) {
     case UI_SCREEN_MENU:
-        if ((ui->row == MENU_SETTINGS || ui->row == MENU_MANUAL) && state != MACHINE_IDLE) {
-            break; /* the menu was opened from a stale snapshot; stay put */
+        /* Manual commands real outputs, so it stays available only from idle.
+         * Settings stays available during an I/O fault so the panel can be checked
+         * with the RS485 plugs disconnected. */
+        if (ui->row == MENU_MANUAL && !ui_manual_allowed(state)) {
+            break;
+        }
+        if (ui->row == MENU_SETTINGS && state == MACHINE_MANUAL) {
+            break;
         }
         if (ui->row == MENU_SETTINGS) {
             ui->settings = ui->saved;
@@ -164,11 +170,16 @@ static void on_short_press(ui_model_t *ui, machine_state_t state, operator_event
         break;
     case UI_SCREEN_SETTINGS:
         if (ui->row < UI_SETTING_COUNT) {
-            ui->editing = !ui->editing;
+            if (ui_settings_editable(state)) {
+                ui->editing = !ui->editing;
+            }
         } else if (ui->row == UI_SETTINGS_ROW_SAVE) {
-            ui->save_requested = true;
+            if (ui_settings_editable(state)) {
+                ui->save_requested = true;
+            }
         } else {
             ui->settings = ui->saved;
+            ui->editing = false;
             go(ui, UI_SCREEN_MENU, MENU_SETTINGS);
         }
         break;
@@ -181,14 +192,42 @@ static void on_short_press(ui_model_t *ui, machine_state_t state, operator_event
     }
 }
 
-static void on_long_press(ui_model_t *ui, machine_state_t state) {
-    if (ui->screen != UI_SCREEN_MAIN) {
-        return;
-    }
-    if (state == MACHINE_IDLE) {
+static bool batch_running(machine_state_t state) {
+    return state == MACHINE_WEIGHT_VALIDATION || state == MACHINE_START_GRINDER ||
+           state == MACHINE_START_SHREDDER || state == MACHINE_OPEN_DOOR ||
+           state == MACHINE_DISCHARGING || state == MACHINE_CLOSE_DOOR ||
+           state == MACHINE_MOTOR_RUNON;
+}
+
+static void on_long_press(ui_model_t *ui, machine_state_t state, operator_event_t *command) {
+    switch (ui->screen) {
+    case UI_SCREEN_MAIN:
+        if (batch_running(state)) {
+            go(ui, UI_SCREEN_STOP_CONFIRM, STOP_STOP);
+        }
+        break;
+    case UI_SCREEN_MENU:
+        go(ui, UI_SCREEN_MAIN, 0);
+        break;
+    case UI_SCREEN_SETTINGS:
+        ui->settings = ui->saved;
+        ui->editing = false;
         go(ui, UI_SCREEN_MENU, MENU_SETTINGS);
-    } else if (state != MACHINE_FAULT && state != MACHINE_MANUAL) {
-        go(ui, UI_SCREEN_STOP_CONFIRM, STOP_STOP);
+        break;
+    case UI_SCREEN_DIAGNOSTICS:
+        go(ui, UI_SCREEN_MENU, MENU_DIAGNOSTICS);
+        break;
+    case UI_SCREEN_STOP_CONFIRM:
+        go(ui, UI_SCREEN_MAIN, 0);
+        break;
+    case UI_SCREEN_MANUAL_CONFIRM:
+        go(ui, UI_SCREEN_MENU, MENU_MANUAL);
+        break;
+    case UI_SCREEN_MANUAL:
+        command->type = CMD_EXIT_MANUAL;
+        clear_manual_flags(ui);
+        go(ui, UI_SCREEN_MAIN, 0);
+        break;
     }
 }
 
@@ -209,20 +248,28 @@ void ui_on_encoder(ui_model_t *ui, const ui_view_t *view, const enc_event_t *eve
     command->type = CMD_NONE;
     command->level = false;
 
-    if (view->state == MACHINE_FAULT) {
-        if (event->type == ENC_SHORT) {
+    if (view->state == MACHINE_FAULT && event->type == ENC_SHORT &&
+        (ui->screen == UI_SCREEN_MANUAL || ui->screen == UI_SCREEN_MANUAL_CONFIRM)) {
+        command->type = CMD_ACK_FAULT;
+        clear_manual_flags(ui);
+        go(ui, UI_SCREEN_MAIN, 0);
+        return;
+    }
+
+    if (ui->screen == UI_SCREEN_MAIN && event->type == ENC_SHORT) {
+        if (view->state == MACHINE_FAULT && view->link_ok) {
             command->type = CMD_ACK_FAULT;
-            ui->manual_shredder = false;
-            ui->manual_grinder = false;
-            ui->manual_door = false;
+            clear_manual_flags(ui);
             go(ui, UI_SCREEN_MAIN, 0);
+        } else {
+            go(ui, UI_SCREEN_MENU, MENU_SETTINGS);
         }
         return;
     }
 
     switch (event->type) {
     case ENC_ROTATE:
-        if (ui->screen == UI_SCREEN_SETTINGS && ui->editing) {
+        if (ui->screen == UI_SCREEN_SETTINGS && ui->editing && ui_settings_editable(view->state)) {
             edit_selected(ui, event->steps);
         } else if (row_count(ui) > 0) {
             ui->row = wrap_row(ui->row, event->steps, row_count(ui));
@@ -232,9 +279,26 @@ void ui_on_encoder(ui_model_t *ui, const ui_view_t *view, const enc_event_t *eve
         on_short_press(ui, view->state, command);
         break;
     case ENC_LONG:
-        on_long_press(ui, view->state);
+        on_long_press(ui, view->state, command);
         break;
     }
+}
+
+void ui_on_start(ui_model_t *ui, const ui_view_t *view, operator_event_t *command) {
+    command->type = CMD_NONE;
+    command->level = false;
+    if (ui->screen == UI_SCREEN_MAIN) {
+        command->type = CMD_START;
+    }
+    (void)view;
+}
+
+bool ui_settings_editable(machine_state_t state) {
+    return state == MACHINE_IDLE;
+}
+
+bool ui_manual_allowed(machine_state_t state) {
+    return state == MACHINE_IDLE;
 }
 
 bool ui_start_allowed(const ui_model_t *ui) {

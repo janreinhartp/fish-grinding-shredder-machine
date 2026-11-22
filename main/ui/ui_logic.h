@@ -37,6 +37,7 @@ typedef struct {
 typedef struct {
     machine_state_t state;
     machine_settings_t settings;
+    bool link_ok;
 } ui_view_t;
 
 void ui_init(ui_model_t *ui, const machine_settings_t *settings);
@@ -45,6 +46,14 @@ void ui_init(ui_model_t *ui, const machine_settings_t *settings);
  * event produces no machine command. */
 void ui_on_encoder(ui_model_t *ui, const ui_view_t *view, const enc_event_t *event,
                    operator_event_t *command);
+
+/* Square-button press. Emits CMD_START only while the page is Run. */
+void ui_on_start(ui_model_t *ui, const ui_view_t *view, operator_event_t *command);
+
+/* Settings values change only while idle. */
+bool ui_settings_editable(machine_state_t state);
+/* Manual mode is offered only while idle. */
+bool ui_manual_allowed(machine_state_t state);
 
 /* True only on the main screen. */
 bool ui_start_allowed(const ui_model_t *ui);
