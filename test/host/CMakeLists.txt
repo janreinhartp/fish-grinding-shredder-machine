@@ -15,6 +15,7 @@ add_library(firmware_host STATIC
     ${ROOT}/main/device/profile.c
     ${ROOT}/main/ui/encoder_decode.c
     ${ROOT}/main/ui/ui_logic.c
+    ${ROOT}/main/ui/start_button.c
 )
 target_include_directories(firmware_host PUBLIC ${ROOT}/main)
 
@@ -31,3 +32,4 @@ add_host_test(test_modbus_master)
 add_host_test(test_scale_decode)
 add_host_test(test_encoder_decode)
 add_host_test(test_ui_logic)
+add_host_test(test_start_button)
