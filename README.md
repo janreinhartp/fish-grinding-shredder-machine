@@ -24,7 +24,7 @@ cmake --build build/host
 ctest --test-dir build/host --output-on-failure
 ```
 
-A good run ends with `100% tests passed`. The seven programs cover CRC-16/MODBUS, the settings record, the batch state machine, the Modbus master, scale decode and the compiled profile, the encoder, and screen navigation. They compile plain C and do not include ESP-IDF headers.
+A good run ends with `100% tests passed`. The eight programs cover CRC-16/MODBUS, the settings record, the batch state machine, the Modbus master, scale decode and the compiled profile, the encoder, screen navigation, and the square-button debounce. They compile plain C and do not include ESP-IDF headers.
 
 ## Build and flash
 
@@ -44,11 +44,11 @@ Use `-B build/idf` when `build/host` also exists. `idf.py set-target` refuses to
 
 ## Operator panel
 
-The encoder is active low. One detent moves a selection or changes the armed setting by one step. A short press activates the selection. A long press on the main screen opens the menu while idle, and opens stop confirmation during a batch. The switch level must stay the same for 20 ms before it counts, so a noise spike is not a press. The long-press time is 800 ms after that stable press is accepted.
+The knob moves the selection and a press confirms it. A hold goes back one page. The square button starts a batch only on the Run page, and only when the weight is already at the target and stable. The batch does not start by itself.
 
-Settings and manual mode open only from idle. Saving settings writes them to NVS and publishes them to the core. Back throws away the unsaved edit. A fault screen shows `I/O link lost` until the operator acknowledges it, and acknowledgement is accepted only after a later I/O transaction has succeeded.
+A press on Run opens the menu. During a batch, Settings and Diagnostics can be viewed but not changed, and Manual stays closed. A hold on Run during a batch asks to stop. While the I/O link is down, a press on Run opens the menu. Once the link is healthy, that press acknowledges the fault and stays on Run. The square button never acknowledges a fault.
 
-Weights on the panel are kilograms with two decimals. `25000` grams is `25.00 kg`.
+The encoder switch and the square button are active low. Each must stay the same for 20 ms before it counts. A hold is 800 ms after that stable press. Saving settings writes them to NVS and publishes them to the core. Back throws away the unsaved edit. Weights on the panel are kilograms with two decimals. `25000` grams is `25.00 kg`.
 
 ## Changing the machine
 
@@ -62,7 +62,7 @@ Initial profile:
 | Scale | Slave 1, function `0x03`, register 0, count 2, signed 32-bit big-endian grams |
 | Outputs | Slave 2, function `0x0F`, coil 0, count 3. Bit 0 shredder, bit 1 grinder, bit 2 door open |
 | Panel | ST7789 on SPI2, SCLK 4, MOSI 5, CS 7, DC 8, RST 9, backlight 10 active high, 20 MHz, `swap_xy` on, `mirror_x` on, color inversion on. No MISO. |
-| Encoder | A GPIO 11, B GPIO 12, switch GPIO 13, active low, pull-ups |
+| Encoder | A GPIO 11, B GPIO 12, switch GPIO 13, start GPIO 6, active low, pull-ups |
 
 The decoder treats a low switch as pressed. Quadrature debounce (2 ms), steps per detent (4), button debounce (20 ms), and long press (800 ms) are compiled into `main/ui/encoder_decode.c`. The same numbers are stored on the profile for the record. Editing only `profile.timing` does not change the decoder.
 

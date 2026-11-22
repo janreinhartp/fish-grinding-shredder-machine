@@ -8,6 +8,7 @@ idf_component_register(
         "hmi/display.c"
         "hmi/encoder_hw.c"
         "hmi/hmi_task.c"
+        "hmi/ui_view.c"
         "machine/control_task.c"
         "machine/machine_core.c"
         "machine/machine_settings.c"
