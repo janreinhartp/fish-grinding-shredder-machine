@@ -190,6 +190,7 @@ const char *machine_state_name(machine_state_t state) {
 
 void machine_core_step(machine_core_t *core, uint32_t now_ms, scale_sample_t scale,
                        bool io_ok, bool start_allowed, const operator_event_t *command) {
+    (void)start_allowed;
     operator_event_t none = {.type = CMD_NONE, .level = false};
     if (command == NULL) {
         command = &none;
@@ -243,7 +244,8 @@ void machine_core_step(machine_core_t *core, uint32_t now_ms, scale_sample_t sca
             core->status.batch_armed = true;
             core->status.scale_warning = false;
             clear_window(core);
-        } else if (core->status.batch_armed && start_allowed && batch_ready(core, scale)) {
+        } else if (command->type == CMD_START && core->status.batch_armed &&
+                   batch_ready(core, scale)) {
             begin_validation(core, now_ms);
         }
         break;

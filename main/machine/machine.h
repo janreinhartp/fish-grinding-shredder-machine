@@ -23,6 +23,7 @@ typedef enum {
 
 typedef enum {
     CMD_NONE = 0,
+    CMD_START,
     CMD_ACK_FAULT,
     CMD_STOP_CONFIRMED,
     CMD_ENTER_MANUAL,

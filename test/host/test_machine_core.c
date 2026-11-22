@@ -3,6 +3,8 @@
 
 int g_failures = 0;
 
+static const operator_event_t START_CMD = {CMD_START, false};
+
 static const machine_status_t *st(const machine_core_t *core) {
     return machine_core_status(core);
 }
@@ -118,6 +120,7 @@ static void test_overshoot_runs_one_cycle(void) {
     uint32_t now = 0;
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
+    once(&core, &now, 26400, true, true, false, &START_CMD);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_WEIGHT_VALIDATION);
     EXPECT(!st(&core)->outputs.grinder);
     EXPECT_EQ_INT(st(&core)->trigger_weight_g, 26400);
@@ -151,6 +154,7 @@ static void test_shredder_stops_before_grinder(void) {
     uint32_t now = 0;
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
+    once(&core, &now, 26400, true, true, false, &START_CMD);
     (void)step_until(&core, &now, 26400, MACHINE_START_GRINDER, 5);
     (void)step_until(&core, &now, 26400, MACHINE_MOTOR_RUNON, 4000);
     uint32_t entered = now - 10;
@@ -182,6 +186,7 @@ static void test_zero_delay_one_step_per_state(void) {
     uint32_t now = 0;
     arm_at(&core, &now, 500);
     feed(&core, &now, 26000, true, true, true, NULL, 500);
+    once(&core, &now, 26000, true, true, false, &START_CMD);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_WEIGHT_VALIDATION);
     machine_state_t seen[8];
     for (int i = 0; i < 8; i++) {
@@ -211,6 +216,7 @@ static void test_scale_loss_before_latch_does_not_start(void) {
     EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
     EXPECT(st(&core)->batch_armed);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
+    once(&core, &now, 26400, true, true, false, &START_CMD);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_WEIGHT_VALIDATION);
 }
 
@@ -221,6 +227,7 @@ static void test_scale_loss_after_latch_finishes_and_blocks_rearm(void) {
     uint32_t now = 0;
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
+    once(&core, &now, 26400, true, true, false, &START_CMD);
     (void)step_until(&core, &now, 26400, MACHINE_START_GRINDER, 5);
     feed(&core, &now, 0, false, true, true, NULL, 60000);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_BATCH_COMPLETE);
@@ -243,6 +250,7 @@ static void test_weight_stays_high_does_not_start_second_batch(void) {
     uint32_t now = 0;
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
+    once(&core, &now, 26400, true, true, false, &START_CMD);
     (void)step_until(&core, &now, 26400, MACHINE_BATCH_COMPLETE, 8000);
     feed(&core, &now, 26400, true, true, true, NULL, 5000);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_BATCH_COMPLETE);
@@ -256,6 +264,7 @@ static void test_io_fault_and_ack(void) {
     uint32_t now = 0;
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
+    once(&core, &now, 26400, true, true, false, &START_CMD);
     (void)step_until(&core, &now, 26400, MACHINE_START_GRINDER, 5);
     once(&core, &now, 26400, true, false, true, NULL);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_FAULT);
@@ -279,6 +288,7 @@ static void test_stop_cancels_cycle(void) {
     uint32_t now = 0;
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
+    once(&core, &now, 26400, true, true, false, &START_CMD);
     (void)step_until(&core, &now, 26400, MACHINE_DISCHARGING, 4000);
     EXPECT(st(&core)->outputs.door_open);
     operator_event_t stop = {.type = CMD_STOP_CONFIRMED, .level = false};
@@ -317,6 +327,7 @@ static void test_manual_only_from_idle_and_exit_forces_off(void) {
 
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
+    once(&core, &now, 26400, true, true, false, &START_CMD);
     (void)step_until(&core, &now, 26400, MACHINE_START_GRINDER, 5);
     once(&core, &now, 26400, true, true, true, &enter);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_START_GRINDER);
@@ -330,6 +341,7 @@ static void test_settings_change_does_not_alter_latched_cycle(void) {
     uint32_t now = 0;
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
+    once(&core, &now, 26400, true, true, false, &START_CMD);
     uint32_t grinder_at = step_until(&core, &now, 26400, MACHINE_START_GRINDER, 5);
     s.grinder_startup_ms = 9000;
     EXPECT(machine_core_set_settings(&core, &s));
@@ -347,7 +359,56 @@ static void test_start_not_allowed_blocks_start(void) {
     EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
     EXPECT(st(&core)->batch_armed);
     once(&core, &now, 26400, true, true, true, NULL);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
+}
+
+static void test_ready_weight_does_not_start_without_button(void) {
+    machine_core_t core;
+    machine_settings_t s = machine_settings_defaults();
+    machine_core_init(&core, &s);
+    uint32_t now = 0;
+    arm_at(&core, &now, 2000);
+    feed(&core, &now, 26400, true, true, true, NULL, 2000);
+    EXPECT(st(&core)->stable);
+    EXPECT(st(&core)->batch_armed);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
+    EXPECT(!st(&core)->outputs.grinder);
+}
+
+static void test_start_command_begins_cycle_when_ready(void) {
+    machine_core_t core;
+    machine_settings_t s = machine_settings_defaults();
+    machine_core_init(&core, &s);
+    uint32_t now = 0;
+    arm_at(&core, &now, 2000);
+    feed(&core, &now, 26400, true, true, true, NULL, 2000);
+    once(&core, &now, 26400, true, true, false, &START_CMD);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_WEIGHT_VALIDATION);
+    EXPECT_EQ_INT(st(&core)->trigger_weight_g, 26400);
+}
+
+static void test_start_command_ignored_until_armed(void) {
+    machine_core_t core;
+    machine_settings_t s = machine_settings_defaults();
+    machine_core_init(&core, &s);
+    uint32_t now = 0;
+    feed(&core, &now, 26400, true, true, true, NULL, 2000);
+    once(&core, &now, 26400, true, true, true, &START_CMD);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
+    EXPECT(!st(&core)->batch_armed);
+}
+
+static void test_start_command_ignored_during_fault(void) {
+    machine_core_t core;
+    machine_settings_t s = machine_settings_defaults();
+    machine_core_init(&core, &s);
+    uint32_t now = 0;
+    arm_at(&core, &now, 2000);
+    once(&core, &now, 100, true, false, true, NULL);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_FAULT);
+    once(&core, &now, 26400, true, true, true, &START_CMD);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_FAULT);
+    EXPECT(!st(&core)->outputs.grinder);
 }
 
 static void test_state_names(void) {
@@ -373,6 +434,10 @@ int main(void) {
     test_manual_only_from_idle_and_exit_forces_off();
     test_settings_change_does_not_alter_latched_cycle();
     test_start_not_allowed_blocks_start();
+    test_ready_weight_does_not_start_without_button();
+    test_start_command_begins_cycle_when_ready();
+    test_start_command_ignored_until_armed();
+    test_start_command_ignored_during_fault();
     test_state_names();
     if (g_failures != 0) {
         fprintf(stderr, "%d failure(s)\n", g_failures);
