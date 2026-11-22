@@ -7,9 +7,9 @@
 #include "driver/spi_master.h"
 #include "esp_heap_caps.h"
 #include "esp_lcd_io_spi.h"
-#include "esp_lcd_ili9341.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_st7789.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lvgl.h"
@@ -80,7 +80,14 @@ esp_err_t display_init(void) {
     }
     gpio_set_level(cfg->backlight_pin, cfg->backlight_active_high ? 0 : 1);
 
-    spi_bus_config_t bus = ILI9341_PANEL_BUS_SPI_CONFIG(cfg->sclk_pin, cfg->mosi_pin, (int)buffer_bytes);
+    const spi_bus_config_t bus = {
+        .sclk_io_num = cfg->sclk_pin,
+        .mosi_io_num = cfg->mosi_pin,
+        .miso_io_num = -1,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = (int)buffer_bytes,
+    };
     err = spi_bus_initialize(host, &bus, SPI_DMA_CH_AUTO);
     if (err != ESP_OK) {
         return err;
@@ -94,9 +101,17 @@ esp_err_t display_init(void) {
         return ESP_ERR_NO_MEM;
     }
 
-    esp_lcd_panel_io_spi_config_t io_config = ILI9341_PANEL_IO_SPI_CONFIG(cfg->cs_pin, cfg->dc_pin, on_color_trans_done, s_display);
-    io_config.pclk_hz = PANEL_PCLK_HZ;
-    io_config.spi_mode = 0;
+    const esp_lcd_panel_io_spi_config_t io_config = {
+        .cs_gpio_num = cfg->cs_pin,
+        .dc_gpio_num = cfg->dc_pin,
+        .spi_mode = 0,
+        .pclk_hz = PANEL_PCLK_HZ,
+        .trans_queue_depth = 10,
+        .on_color_trans_done = on_color_trans_done,
+        .user_ctx = s_display,
+        .lcd_cmd_bits = 8,
+        .lcd_param_bits = 8,
+    };
     esp_lcd_panel_io_handle_t io = NULL;
     err = esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)host, &io_config, &io);
     if (err != ESP_OK) {
@@ -105,16 +120,19 @@ esp_err_t display_init(void) {
 
     const esp_lcd_panel_dev_config_t panel_config = {
         .reset_gpio_num = cfg->rst_pin,
-        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR,
+        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
         .bits_per_pixel = 16,
     };
-    err = esp_lcd_new_panel_ili9341(io, &panel_config, &s_panel);
+    err = esp_lcd_new_panel_st7789(io, &panel_config, &s_panel);
     if (err != ESP_OK) {
         return err;
     }
 
+    /* This glass stays solid white until INVON. The backlight LED is separate and can already
+     * be lit from VCC before any firmware runs. */
     ESP_ERROR_CHECK(esp_lcd_panel_reset(s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(s_panel));
+    ESP_ERROR_CHECK(esp_lcd_panel_invert_color(s_panel, true));
     ESP_ERROR_CHECK(esp_lcd_panel_swap_xy(s_panel, cfg->swap_xy));
     ESP_ERROR_CHECK(esp_lcd_panel_mirror(s_panel, cfg->mirror_x, cfg->mirror_y));
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(s_panel, true));

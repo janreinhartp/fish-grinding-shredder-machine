@@ -10,7 +10,7 @@ The behavior contract is [docs/superpowers/specs/2026-11-21-fish-shredder-grinde
 
 - ESP-IDF 6.1 (`>=6.1.0,<6.2.0`). This tree was built with 6.1.0. Stay on build system v1. ESP-IDF 6.1.1 build system v2 fails the bootloader when octal PSRAM is enabled (IDFGH-18754). The root `CMakeLists.txt` keeps the classic project form for that reason.
 - A host C compiler, CMake, and Ninja, for the tests that do not need a board. On the development machine those are GCC 15.2.0, the CMake and Ninja shipped with ESP-IDF, and a PowerShell ESP-IDF environment.
-- The module is an ESP32-S3 N16R8: 16 MB flash and octal PSRAM. The panel is an ILI9341, 320 by 240, driven by LVGL 9.5.0 and `espressif/esp_lcd_ili9341` 2.1.0.
+- The module is an ESP32-S3 N16R8: 16 MB flash and octal PSRAM. The panel is an ST7789, 320 by 240, driven by LVGL 9.5.0 and the ESP-IDF ST7789 driver. Color inversion is on.
 
 No Arduino framework and no Arduino libraries.
 
@@ -58,10 +58,10 @@ Initial profile:
 
 | Bus | Value |
 |---|---|
-| UART | UART 1, TX GPIO 17, RX GPIO 18, DE GPIO 16, 9600 8N1, RS485 half duplex |
+| UART | UART 1, TX GPIO 17, RX GPIO 18, 9600 8N1. No direction pin. GPIO 16 stays open. |
 | Scale | Slave 1, function `0x03`, register 0, count 2, signed 32-bit big-endian grams |
 | Outputs | Slave 2, function `0x0F`, coil 0, count 3. Bit 0 shredder, bit 1 grinder, bit 2 door open |
-| Panel | ILI9341 on SPI2, SCLK 4, MOSI 5, MISO 6, CS 7, DC 8, RST 9, backlight 10 active high, 20 MHz, `swap_xy` on |
+| Panel | ST7789 on SPI2, SCLK 4, MOSI 5, CS 7, DC 8, RST 9, backlight 10 active high, 20 MHz, `swap_xy` on, `mirror_x` on, color inversion on. No MISO. |
 | Encoder | A GPIO 11, B GPIO 12, switch GPIO 13, active low, pull-ups |
 
 The decoder treats a low switch as pressed. Quadrature debounce (2 ms), steps per detent (4), button debounce (20 ms), and long press (800 ms) are compiled into `main/ui/encoder_decode.c`. The same numbers are stored on the profile for the record. Editing only `profile.timing` does not change the decoder.
@@ -77,7 +77,7 @@ NVS namespace is `machine`, key `cfg`. The record is 54 bytes: version 1, twelve
 | `main/settings/` | Settings codec and NVS store |
 | `main/status/` | Mutex snapshots and the operator command queue |
 | `main/ui/` | Encoder decoder and screen logic, host-tested |
-| `main/hmi/` | ILI9341, encoder GPIO, and the LVGL task |
+| `main/hmi/` | ST7789, encoder GPIO, and the LVGL task |
 | `main/device/` | Compiled profile, scale decode, and the UART board |
 | `test/host/` | Host test programs |
 | `docs/superpowers/specs/` | Firmware contract |

@@ -20,5 +20,5 @@ idf_component_register(
         "ui/start_button.c"
         "ui/ui_logic.c"
     INCLUDE_DIRS "."
-    REQUIRES esp_driver_uart nvs_flash esp_timer esp_lcd esp_driver_gpio esp_driver_spi esp_lcd_ili9341 lvgl
+    REQUIRES esp_driver_uart nvs_flash esp_timer esp_lcd esp_driver_gpio esp_driver_spi lvgl
 )
