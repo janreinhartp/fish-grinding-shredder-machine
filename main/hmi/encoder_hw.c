@@ -14,9 +14,11 @@ static encoder_sample_t s_latest;
 
 static encoder_sample_t read_pins(void) {
     const profile_encoder_t *cfg = &device_profile()->encoder;
+    /* This board's EC11 walks the menu backwards if phase A is GPIO 11.
+     * Crossing the two phases is the same as swapping the header wires. */
     encoder_sample_t sample = {
-        .a = (uint8_t)gpio_get_level(cfg->a_pin),
-        .b = (uint8_t)gpio_get_level(cfg->b_pin),
+        .a = (uint8_t)gpio_get_level(cfg->b_pin),
+        .b = (uint8_t)gpio_get_level(cfg->a_pin),
         .sw = (uint8_t)gpio_get_level(cfg->switch_pin),
         .ms = (uint32_t)(esp_timer_get_time() / 1000),
     };
@@ -44,6 +46,18 @@ esp_err_t encoder_hw_init(void) {
     s_queue = xQueueCreate(SAMPLE_QUEUE_DEPTH, sizeof(encoder_sample_t));
     if (s_queue == NULL) {
         return ESP_ERR_NO_MEM;
+    }
+
+    const gpio_config_t start_io = {
+        .pin_bit_mask = 1ULL << cfg->start_pin,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    esp_err_t start_err = gpio_config(&start_io);
+    if (start_err != ESP_OK) {
+        return start_err;
     }
 
     const int pins[] = {cfg->a_pin, cfg->b_pin, cfg->switch_pin};
@@ -81,6 +95,10 @@ bool encoder_hw_take(encoder_sample_t *out) {
         return false;
     }
     return xQueueReceive(s_queue, out, 0) == pdTRUE;
+}
+
+uint8_t encoder_hw_start_level(void) {
+    return (uint8_t)gpio_get_level(device_profile()->encoder.start_pin);
 }
 
 encoder_sample_t encoder_hw_latest(void) {

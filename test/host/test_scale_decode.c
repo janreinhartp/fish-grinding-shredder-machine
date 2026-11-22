@@ -66,7 +66,7 @@ static void test_profile(void) {
     EXPECT_EQ_INT(p->uart.tx_pin, 17);
     EXPECT_EQ_INT(p->uart.rx_pin, 18);
     EXPECT_EQ_INT(p->uart.de_pin, 16);
-    EXPECT(p->uart.use_de);
+    EXPECT(!p->uart.use_de);
     EXPECT_EQ_INT(p->uart.parity, PROFILE_PARITY_NONE);
     EXPECT_EQ_INT(p->uart.port, 1);
 
@@ -92,7 +92,7 @@ static void test_profile(void) {
     EXPECT_EQ_INT(p->panel.backlight_pin, 10);
     EXPECT(p->panel.backlight_active_high);
     EXPECT(p->panel.swap_xy);
-    EXPECT(!p->panel.mirror_x);
+    EXPECT(p->panel.mirror_x);
     EXPECT(!p->panel.mirror_y);
     EXPECT_EQ_INT(p->panel.spi_host, 2);
 
@@ -100,6 +100,8 @@ static void test_profile(void) {
     EXPECT_EQ_INT(p->encoder.b_pin, 12);
     EXPECT_EQ_INT(p->encoder.switch_pin, 13);
     EXPECT(p->encoder.switch_active_low);
+    EXPECT_EQ_INT(p->encoder.start_pin, 6);
+    EXPECT(p->encoder.start_active_low);
 
     EXPECT_EQ_INT(p->timing.poll_ms, 100);
     EXPECT_EQ_INT(p->timing.refresh_ms, 500);

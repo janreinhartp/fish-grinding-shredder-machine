@@ -17,6 +17,7 @@ idf_component_register(
         "settings/settings_store.c"
         "status/status_bus.c"
         "ui/encoder_decode.c"
+        "ui/start_button.c"
         "ui/ui_logic.c"
     INCLUDE_DIRS "."
     REQUIRES esp_driver_uart nvs_flash esp_timer esp_lcd esp_driver_gpio esp_driver_spi esp_lcd_ili9341 lvgl

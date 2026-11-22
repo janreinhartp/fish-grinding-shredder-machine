@@ -57,6 +57,8 @@ typedef struct {
     int b_pin;
     int switch_pin;
     bool switch_active_low;
+    int start_pin;
+    bool start_active_low;
 } profile_encoder_t;
 
 typedef struct {

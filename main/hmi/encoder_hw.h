@@ -19,3 +19,6 @@ bool encoder_hw_take(encoder_sample_t *out);
 
 /* The most recent pin levels, read under the port mux. */
 encoder_sample_t encoder_hw_latest(void);
+
+/* Raw level of the square start key. 1 is high. Active low, so 0 is pressed. */
+uint8_t encoder_hw_start_level(void);

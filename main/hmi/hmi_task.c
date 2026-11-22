@@ -14,6 +14,7 @@
 #include "settings/settings_store.h"
 #include "status/status_bus.h"
 #include "ui/encoder_decode.h"
+#include "ui/start_button.h"
 #include "ui/ui_logic.h"
 
 static const char *TAG = "hmi";
@@ -299,6 +300,9 @@ static void render_main(const machine_status_t *machine, const scale_snapshot_t 
     set_text(s_main.io_link, io_link_text(io));
 
     char banner[TEXT_LEN * 3] = "";
+    if (machine->state == MACHINE_FAULT) {
+        strcat(banner, "I/O link lost\n");
+    }
     if (machine->scale_warning) {
         strcat(banner, "Scale lost during batch\n");
     }
@@ -408,11 +412,6 @@ static void render(const ui_model_t *ui, uint32_t now) {
     io_snapshot_t io = status_bus_get_io();
     machine_settings_t published = status_bus_get_settings();
 
-    if (machine.state == MACHINE_FAULT) {
-        show_only(s_fault.cont);
-        return;
-    }
-
     switch (ui->screen) {
     case UI_SCREEN_MENU:
         render_menu(ui);
@@ -451,8 +450,12 @@ static void render(const ui_model_t *ui, uint32_t now) {
 static void handle_event(ui_model_t *ui, const enc_event_t *event) {
     ui_view_t view = {
         .state = status_bus_get_machine().state,
+        .link_ok = status_bus_get_io().link_ok,
         .settings = status_bus_get_settings(),
     };
+    if (event->type == ENC_SHORT || event->type == ENC_LONG) {
+        ESP_LOGI(TAG, "encoder %s", event->type == ENC_SHORT ? "short press" : "long press");
+    }
     operator_event_t command = {.type = CMD_NONE, .level = false};
     ui_on_encoder(ui, &view, event, &command);
     if (command.type != CMD_NONE && !status_bus_send_command(&command)) {
@@ -498,6 +501,8 @@ void hmi_task(void *arg) {
 
     encoder_decode_t decoder;
     encoder_decode_init(&decoder);
+    start_button_t start;
+    start_button_init(&start);
     uint32_t last_ms = now_ms();
 
     build_ui();
@@ -514,6 +519,19 @@ void hmi_task(void *arg) {
         encoder_sample_t latest = encoder_hw_latest();
         uint32_t now = now_ms();
         feed(&decoder, &ui, &last_ms, now, latest.a, latest.b, latest.sw);
+
+        if (start_button_step(&start, now, encoder_hw_start_level())) {
+            ui_view_t view = {
+                .state = status_bus_get_machine().state,
+                .link_ok = status_bus_get_io().link_ok,
+                .settings = status_bus_get_settings(),
+            };
+            operator_event_t command = {.type = CMD_NONE, .level = false};
+            ui_on_start(&ui, &view, &command);
+            if (command.type != CMD_NONE && !status_bus_send_command(&command)) {
+                ESP_LOGW(TAG, "operator command %d dropped; queue full", (int)command.type);
+            }
+        }
 
         service_save(&ui);
         status_bus_set_start_allowed(ui_start_allowed(&ui));
