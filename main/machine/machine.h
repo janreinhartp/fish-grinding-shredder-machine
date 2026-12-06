@@ -18,8 +18,17 @@ typedef enum {
 
 typedef enum {
     FAULT_NONE = 0,
-    FAULT_IO_LINK
+    FAULT_IO_LINK,
+    FAULT_DISCHARGE_TIMEOUT,
+    FAULT_IO_RELATIONSHIP
 } fault_cause_t;
+
+/* Last read of the I/O module's input-to-output relationship (0x00FD). */
+typedef enum {
+    IO_RELATION_UNKNOWN = 0, /* not read yet, or the read failed */
+    IO_RELATION_OK,          /* value is the required unrelated mode */
+    IO_RELATION_WRONG        /* any other value */
+} io_relation_t;
 
 typedef enum {
     CMD_NONE = 0,
@@ -94,7 +103,11 @@ bool machine_settings_valid(const machine_settings_t *settings);
 
 bool machine_core_init(machine_core_t *core, const machine_settings_t *settings);
 bool machine_core_set_settings(machine_core_t *core, const machine_settings_t *settings);
-void machine_core_step(machine_core_t *core, uint32_t now_ms, scale_sample_t scale,
-                       bool io_ok, bool start_allowed, const operator_event_t *command);
+
+/* A failed read is unknown, not wrong. required is the unrelated value, 0x0000. */
+io_relation_t io_relation_classify(bool read_ok, uint16_t value, uint16_t required);
+
+void machine_core_step(machine_core_t *core, uint32_t now_ms, scale_sample_t scale, bool io_ok,
+                       io_relation_t relation, bool start_allowed, const operator_event_t *command);
 const machine_status_t *machine_core_status(const machine_core_t *core);
 const char *machine_state_name(machine_state_t state);

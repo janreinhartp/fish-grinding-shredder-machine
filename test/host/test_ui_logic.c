@@ -24,6 +24,7 @@ static ui_view_t view_of(machine_state_t state, bool link_ok) {
     view.settings = machine_settings_defaults();
     view.target_g = view.settings.target_g;
     view.grams = 0;
+    view.relation = IO_RELATION_OK;
     return view;
 }
 
@@ -260,6 +261,12 @@ static void test_instruction_and_steps(void) {
     EXPECT(strcmp(ui_instruction(&view), "I/O link lost") == 0);
     view.link_ok = true;
     EXPECT(strcmp(ui_instruction(&view), "Open the menu to clear") == 0);
+    EXPECT(strcmp(ui_fault_name(FAULT_IO_LINK), "I/O link") == 0);
+    view.fault = FAULT_DISCHARGE_TIMEOUT;
+    EXPECT(strcmp(ui_instruction(&view), "Open the menu to clear") == 0);
+    EXPECT(strcmp(ui_fault_name(FAULT_DISCHARGE_TIMEOUT), "Discharge timeout") == 0);
+    view.link_ok = false;
+    EXPECT(strcmp(ui_instruction(&view), "I/O link lost") == 0);
 
     view = view_of(MACHINE_DISCHARGING, true);
     EXPECT_EQ_INT(ui_step_mark(&view, 0), UI_STEP_DONE);
@@ -288,6 +295,80 @@ static void test_labels_and_weight(void) {
     EXPECT(strcmp(ui_setting_label(7), "Door open") == 0);
     EXPECT(strcmp(ui_setting_label(10), "Shredder run-on") == 0);
     EXPECT(strcmp(ui_setting_label(5), "Grinder startup") == 0);
+    EXPECT(strcmp(ui_setting_label(8), "Max discharge") == 0);
+}
+
+static void test_max_discharge_row(void) {
+    ui_model_t ui;
+    new_ui(&ui);
+    ui_view_t idle = view_of(MACHINE_IDLE, true);
+    turn(&ui, &idle, SHORT_PRESS);
+    turn(&ui, &idle, rotate(2));
+    (void)confirm(&ui, &idle);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_SETTINGS);
+    turn(&ui, &idle, rotate(1));
+    (void)confirm(&ui, &idle);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_PROCESS);
+    EXPECT_EQ_INT(ui_row_count(&ui, &idle), 7);
+    char text[64];
+    ui_row_text(&ui, &idle, 1, text, sizeof text);
+    EXPECT(strcmp(text, "Max discharge  10.0 s") == 0);
+    turn(&ui, &idle, rotate(1));
+    EXPECT_EQ_INT(ui.row, 1);
+    (void)confirm(&ui, &idle);
+    EXPECT(ui.editing);
+    turn(&ui, &idle, rotate(-100));
+    EXPECT_EQ_INT(ui.settings.discharge_ms, 1000);
+    ui_row_text(&ui, &idle, 1, text, sizeof text);
+    EXPECT(strcmp(text, "* Max discharge  1.0 s") == 0);
+    turn(&ui, &idle, rotate(-1));
+    EXPECT_EQ_INT(ui.settings.discharge_ms, 1000);
+}
+
+static void test_relation_blocks_buttons_and_names_the_fault(void) {
+    ui_model_t ui;
+    new_ui(&ui);
+    ui.screen = UI_SCREEN_DASHBOARD;
+    ui_view_t running = view_of(MACHINE_DISCHARGING, true);
+    running.relation = IO_RELATION_UNKNOWN;
+    operator_event_t command = {CMD_STOP_CONFIRMED, true};
+    ui_on_start(&ui, &running, &command);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
+    ui_on_stop(&ui, &running, &command);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
+    running.relation = IO_RELATION_WRONG;
+    ui_on_start(&ui, &running, &command);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
+    ui_on_stop(&ui, &running, &command);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
+
+    ui_view_t idle = view_of(MACHINE_IDLE, true);
+    ui_on_start(&ui, &idle, &command);
+    EXPECT_EQ_INT(command.type, CMD_START);
+    EXPECT(strcmp(ui_fault_name(FAULT_IO_RELATIONSHIP), "I/O relay mode") == 0);
+
+    char text[32];
+    ui_relation_text(IO_RELATION_UNKNOWN, 0x0001, text, sizeof text);
+    EXPECT(strcmp(text, "Relay mode  --") == 0);
+    ui_relation_text(IO_RELATION_OK, 0x0000, text, sizeof text);
+    EXPECT(strcmp(text, "Relay mode  0x0000") == 0);
+    ui_relation_text(IO_RELATION_WRONG, 0x0001, text, sizeof text);
+    EXPECT(strcmp(text, "Relay mode  0x0001") == 0);
+
+    ui_view_t fault = view_of(MACHINE_FAULT, true);
+    fault.fault = FAULT_IO_RELATIONSHIP;
+    fault.relation = IO_RELATION_WRONG;
+    turn(&ui, &fault, SHORT_PRESS);
+    EXPECT(!ui_row_enabled(&ui, &fault, 0));
+    command = confirm(&ui, &fault);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
+    fault.relation = IO_RELATION_UNKNOWN;
+    EXPECT(!ui_row_enabled(&ui, &fault, 0));
+    fault.relation = IO_RELATION_OK;
+    EXPECT(ui_row_enabled(&ui, &fault, 0));
+    command = confirm(&ui, &fault);
+    EXPECT_EQ_INT(command.type, CMD_ACK_FAULT);
 }
 
 int main(void) {
@@ -301,5 +382,7 @@ int main(void) {
     test_edit_rejected_while_running();
     test_instruction_and_steps();
     test_labels_and_weight();
+    test_max_discharge_row();
+    test_relation_blocks_buttons_and_names_the_fault();
     return g_failures == 0 ? 0 : 1;
 }

@@ -54,9 +54,9 @@ void control_task(void *arg) {
         }
 
         bool start_allowed = status_bus_get_start_allowed();
-        bool io_ok = status_bus_get_io().link_ok;
+        io_snapshot_t io = status_bus_get_io();
 
-        machine_core_step(&s_core, now_ms, sample, io_ok, start_allowed, command_ptr);
+        machine_core_step(&s_core, now_ms, sample, io.link_ok, io.relation, start_allowed, command_ptr);
 
         const machine_status_t *status = machine_core_status(&s_core);
         if (status->state != last_state) {

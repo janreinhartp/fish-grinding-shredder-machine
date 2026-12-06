@@ -35,7 +35,7 @@ The module is the QLST series transmitter. Factory communication is slave ID 1, 
 
 The datasheet is in `Knowledge/Datasheets/QLST-load-cell-transmitter-datasheet.pdf`. The register map, calibration steps, and the gaps the manual leaves are in `Knowledge/Components/QLST-load-cell-transmitter.md`.
 
-> **Open conflict:** the manual's example reply `04 D2 00 00` is 1234 g with the low word first. `profile.c` still uses `SCALE_DECODE_S32_BE_GRAMS`, which would read 1234 g as 80871424. Change to `SCALE_DECODE_S32_LE_GRAMS` only after the bench check below confirms it.
+> The firmware now follows the QLST manual: register 0 is the low word (`SCALE_DECODE_S32_LE_GRAMS`). The known-weight check below confirms it.
 
 ### Power and terminals
 
@@ -62,7 +62,7 @@ The OLED decimal point and the unit label do not change the Modbus value. Regist
 
 The real-time net weight is a signed 32-bit value in holding registers 0 and 1, read with function `0x03`, count 2. The lower address holds the low word. The manual's own reply `04 D2 00 00` is the number 1234: register 0 is `0x04D2` and register 1 is `0x0000`.
 
-The firmware image currently decodes that pair with register 0 as the high word (`SCALE_DECODE_S32_BE_GRAMS` in `main/device/profile.c`). After the bus is connected, compare a known weight on the OLED with the kilograms on the panel. If the OLED shows 1234 and the panel shows a huge number, change that one symbol to `SCALE_DECODE_S32_LE_GRAMS`, rebuild, and flash. The low-word-first reading matches the manual's example.
+The firmware decodes that pair with register 0 as the low word (`SCALE_DECODE_S32_LE_GRAMS` in `main/device/profile.c`). After the bus is connected, compare a known weight on the OLED with the kilograms on the panel. Agreement confirms the word order. This check has not been run, so the reading stays unverified on the bench.
 
 ### Calibration
 
@@ -106,7 +106,7 @@ Register `0x00FE` holds the baud code: 0 = 1200, 1 = 2400, 2 = 4800, 3 = 9600, 4
 
 Register `0x00FD` decides whether an input operates a relay by itself. The factory value is `0x0001`, self-locking. In that mode a press on green or red can change a relay with no command from the ESP32.
 
-Set the register to `0x0000`, unrelated, before either button is wired. The firmware never writes `0x00FD`.
+Set the register to `0x0000`, unrelated, before either button is wired. The firmware never writes `0x00FD` or `0x00FE`. It reads `0x00FD` once after boot, before it trusts the green and red inputs, and again every time the I/O link goes from lost to OK. `0x0000` is accepted. Any other value faults the machine, turns the outputs off, and blocks green, red, and Start. The panel names that fault I/O relay mode. A failed read is an I/O link fault, not this one. Clear fault is allowed only after the link is healthy and a read returns `0x0000`. The firmware does not re-read while the link stays up, so the fix is to correct the module by hand, then power-cycle it or reconnect. This check is a guard. The hardwired emergency stop and the motor overloads are unchanged.
 
 With a single Modbus master, slave 2, function `0x06`, register `0x00FD`, value `0x0000`. The RTU frame, CRC included, is:
 

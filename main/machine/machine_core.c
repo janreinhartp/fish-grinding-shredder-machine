@@ -32,10 +32,13 @@ static void enter_idle_disarmed(machine_core_t *core, uint32_t now_ms) {
     enter_state(core, MACHINE_IDLE, now_ms);
 }
 
-static void enter_fault(machine_core_t *core, uint32_t now_ms) {
+static void enter_fault(machine_core_t *core, uint32_t now_ms, fault_cause_t cause) {
     outputs_off(core);
-    core->status.fault = FAULT_IO_LINK;
+    core->status.fault = cause;
     core->status.cycle_complete = false;
+    if (cause == FAULT_DISCHARGE_TIMEOUT) {
+        core->status.batch_armed = false;
+    }
     enter_state(core, MACHINE_FAULT, now_ms);
 }
 
@@ -160,6 +163,13 @@ const machine_status_t *machine_core_status(const machine_core_t *core) {
     return &core->status;
 }
 
+io_relation_t io_relation_classify(bool read_ok, uint16_t value, uint16_t required) {
+    if (!read_ok) {
+        return IO_RELATION_UNKNOWN;
+    }
+    return value == required ? IO_RELATION_OK : IO_RELATION_WRONG;
+}
+
 const char *machine_state_name(machine_state_t state) {
     switch (state) {
     case MACHINE_IDLE: return "Idle";
@@ -177,21 +187,37 @@ const char *machine_state_name(machine_state_t state) {
     }
 }
 
-void machine_core_step(machine_core_t *core, uint32_t now_ms, scale_sample_t scale,
-                       bool io_ok, bool start_allowed, const operator_event_t *command) {
+static bool relationship_clear_ok(fault_cause_t fault, bool io_ok, io_relation_t relation) {
+    if (!io_ok) {
+        return false;
+    }
+    if (fault == FAULT_IO_RELATIONSHIP) {
+        return relation == IO_RELATION_OK;
+    }
+    return true;
+}
+
+void machine_core_step(machine_core_t *core, uint32_t now_ms, scale_sample_t scale, bool io_ok,
+                       io_relation_t relation, bool start_allowed, const operator_event_t *command) {
     (void)start_allowed;
     operator_event_t none = {.type = CMD_NONE, .level = false};
     if (command == NULL) {
         command = &none;
     }
 
+    /* Link first, then a wrong relationship, then a discharge timeout inside that state. */
     if (!io_ok && core->status.state != MACHINE_FAULT) {
-        enter_fault(core, now_ms);
+        enter_fault(core, now_ms, FAULT_IO_LINK);
+        return;
+    }
+    if (relation == IO_RELATION_WRONG && core->status.state != MACHINE_FAULT) {
+        enter_fault(core, now_ms, FAULT_IO_RELATIONSHIP);
         return;
     }
 
     if (core->status.state == MACHINE_FAULT) {
-        if (command->type == CMD_ACK_FAULT && io_ok) {
+        if (command->type == CMD_ACK_FAULT &&
+            relationship_clear_ok(core->status.fault, io_ok, relation)) {
             enter_idle_disarmed(core, now_ms);
         }
         return;
@@ -240,8 +266,8 @@ void machine_core_step(machine_core_t *core, uint32_t now_ms, scale_sample_t sca
             core->status.stopped = false;
             core->status.scale_warning = false;
             clear_window(core);
-        } else if (command->type == CMD_START && core->status.batch_armed &&
-                   batch_ready(core, scale)) {
+        } else if (command->type == CMD_START && relation == IO_RELATION_OK &&
+                   core->status.batch_armed && batch_ready(core, scale)) {
             begin_open(core, now_ms);
         }
         break;
@@ -258,6 +284,8 @@ void machine_core_step(machine_core_t *core, uint32_t now_ms, scale_sample_t sca
     case MACHINE_DISCHARGING:
         if (rearm_ready(core, scale)) {
             begin_finish(core, now_ms);
+        } else if (due(core, now_ms, core->cycle.discharge_ms)) {
+            enter_fault(core, now_ms, FAULT_DISCHARGE_TIMEOUT);
         }
         break;
     case MACHINE_MOTOR_RUNON: {

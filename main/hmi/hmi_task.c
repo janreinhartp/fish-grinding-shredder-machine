@@ -39,6 +39,7 @@ static ui_view_t current_view(uint32_t now) {
     view.settings = status_bus_get_settings();
     view.target_g = view.settings.target_g;
     view.link_ok = io.link_ok;
+    view.relation = io.relation;
     view.scale_ok = scale.have_sample && scale.last_ok && (now - scale.sample_ms) <= profile->timing.stale_ms;
     view.stable = machine.stable;
     view.armed = machine.batch_armed;
@@ -148,7 +149,7 @@ void hmi_task(void *arg) {
         }
 
         service_save(&ui);
-        status_bus_set_start_allowed(ui_start_allowed(&ui));
+        status_bus_set_start_allowed(ui_start_allowed(&ui) && buttons.relation == IO_RELATION_OK);
 
         machine_status_t machine = status_bus_get_machine();
         scale_snapshot_t scale = status_bus_get_scale();

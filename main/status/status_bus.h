@@ -12,6 +12,8 @@ typedef struct {
     bool green_on;          /* N4D8B08 input 1, register 0x0081, 0x0001 means pressed */
     bool red_on;            /* N4D8B08 input 2, register 0x0082 */
     uint32_t input_seq;     /* increments on a successful input read; 0 means none yet */
+    io_relation_t relation; /* unknown until a 0x00FD read succeeds */
+    uint16_t relation_value; /* last successful read; shown when relation is not unknown */
 } io_snapshot_t;
 
 typedef struct {

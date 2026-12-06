@@ -16,7 +16,7 @@ static const device_profile_t k_profile = {
         .function = 0x03,
         .reg = 0,
         .count = 2,
-        .decode = SCALE_DECODE_S32_BE_GRAMS,
+        .decode = SCALE_DECODE_S32_LE_GRAMS,
     },
     .io = {
         .slave = 2,
@@ -26,6 +26,10 @@ static const device_profile_t k_profile = {
         .input_function = 0x03,
         .input_reg = 0x0081,
         .input_count = 2,
+        .relation_function = 0x03,
+        .relation_reg = 0x00FD,
+        .relation_count = 1,
+        .relation_required = 0x0000,
     },
     .panel = {
         .width = 320,

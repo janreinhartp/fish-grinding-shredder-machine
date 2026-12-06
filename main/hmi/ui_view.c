@@ -173,6 +173,7 @@ static ui_view_t logic_view(const machine_status_t *machine, const scale_snapsho
     view.settings = status_bus_get_settings();
     view.target_g = view.settings.target_g;
     view.link_ok = io->link_ok;
+    view.relation = io->relation;
     view.scale_ok = scale->have_sample && scale->last_ok &&
                     (now_ms - scale->sample_ms) <= profile->timing.stale_ms;
     view.stable = machine->stable;
@@ -189,7 +190,14 @@ static ui_view_t logic_view(const machine_status_t *machine, const scale_snapsho
 
 static void render_dashboard(const ui_model_t *ui, const ui_view_t *view) {
     char text[TEXT_LEN];
-    set_text(s_dash.state, machine_state_name(view->state));
+    const char *cause = ui_fault_name(view->fault);
+    if (cause[0] != '\0') {
+        set_text(s_dash.state, cause);
+        lv_obj_set_style_text_color(s_dash.state, lv_color_hex(0xE53935), 0);
+    } else {
+        set_text(s_dash.state, machine_state_name(view->state));
+        lv_obj_set_style_text_color(s_dash.state, lv_color_hex(0x9E9E9E), 0);
+    }
     ui_format_weight(view->grams, text, sizeof text);
     set_text(s_dash.weight, text);
     char target[24];
@@ -259,6 +267,8 @@ static void render_system(const ui_model_t *ui, const ui_view_t *view, const sca
     set_text(s_system.rows[5], text);
     snprintf(text, sizeof text, "Last I/O  %s", io->attempted ? modbus_status_name(io->status) : "--");
     set_text(s_system.rows[6], text);
+    ui_relation_text(io->relation, io->relation_value, text, sizeof text);
+    set_text(s_system.rows[7], text);
     for (int i = 0; i < s_system.row_count; i++) {
         paint_row(s_system.rows[i], false, false);
         lv_obj_set_style_text_color(s_system.rows[i], lv_color_hex(0xBDBDBD), 0);
@@ -303,8 +313,8 @@ void ui_view_init(void) {
     make_list(&s_manual, "MANUAL", 4);
     make_list(&s_settings, "SETTINGS", 3);
     make_list(&s_batch, "BATCH", 7);
-    make_list(&s_process, "PROCESS", 6);
-    make_list(&s_system, "SYSTEM", 7);
+    make_list(&s_process, "PROCESS", 7);
+    make_list(&s_system, "SYSTEM", 8);
 
     s_pages[UI_SCREEN_DASHBOARD] = s_dash.page;
     s_pages[UI_SCREEN_MENU] = s_menu.page;

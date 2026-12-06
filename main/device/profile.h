@@ -36,6 +36,10 @@ typedef struct {
     uint8_t input_function; /* read of the green and red inputs; not a coil write */
     uint16_t input_reg;
     uint16_t input_count;
+    uint8_t relation_function; /* 0x03 read of 0x00FD; this firmware never writes it */
+    uint16_t relation_reg;
+    uint16_t relation_count;
+    uint16_t relation_required; /* 0x0000 unrelated */
 } profile_io_t;
 
 typedef struct {

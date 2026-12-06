@@ -10,7 +10,7 @@ Machine-specific notes for the N4D8B08 I/O module. The manufacturer's facts are 
 | Outputs | Shredder = bit 0, grinder = bit 1, door open = bit 2 | `main/modbus/modbus_task.c` |
 | Output write | Function `0x0F`, coil 0, count 3. Rewritten about every 500 ms and on every change. | `profile.c`, `modbus_task.c` |
 | Inputs | Function `0x03`, registers `0x0081` (green) and `0x0082` (red), `0x0001` = pressed | `profile.c`, `modbus_task.c` |
-| Input-to-output relationship | Not written by firmware. Must be set to `0x0000` by hand before the buttons are wired. | [rs485-device-setup.md](rs485-device-setup.md) |
+| Input-to-output relationship | Read at boot and when the I/O link returns (function `0x03`, register `0x00FD`, count 1). Faults if not `0x0000`. Never written. | `profile.c`, `modbus_task.c` |
 
 ## Firmware against the datasheet
 
@@ -21,14 +21,15 @@ The first row is a conflict. The others are checks, not conflicts.
 | Output write | Only `0x10` on registers `0x0001` to `0x0008`. Function `0x0F` is not documented. | Sends `0x0F` coils. | **Conflict. Unverified.** Bench test whether the module answers. If it does not, the I/O link faults and the relays are never driven. |
 | Output meaning | `0x0000` = relay close, `0x0001` = relay open. | Bit 1 = on (energize). | **Unverified.** Measure which contact state each bit produces. |
 | Inputs | `0x0001` = on, NPN. | Same. | Matches. |
-| Relationship `0x00FD` | Default `0x0001` self-locking. A factory reset restores it. | Never read at boot. | **Gap.** Add a read-back at boot before buttons are enabled. |
+| Relationship `0x00FD` | Default `0x0001` self-locking. A factory reset restores it. | Read at boot and on link recovery; faults if not 0x0000. Never written. | Read at boot and on link recovery; faults if not 0x0000 |
 | Loss of comms | Not documented. | Faults and stops writing. | **Gap.** Outputs may hold their last state. Confirm on the bench. |
 
 ## Safety notes
 
 - The hardwired emergency stop, motor power, and overloads stay off this module. The module's outputs only drive contactor and door-controller inputs (see `controller-wiring.md`).
 - Because the module's behaviour without polling is not documented, do not rely on it to drop a motor when the ESP32 stops. The hardwired circuit must handle that case.
-- A factory reset of the module would bring back self-locking. A button press could then operate a relay with no host command.
+- A factory reset of the module would bring back self-locking. A button press could then operate a relay with no host command. The firmware reads `0x00FD` at boot and again when the I/O link returns, and faults if the value is not `0x0000`. It never writes `0x00FD` or `0x00FE`. Correct the module by hand, then power-cycle it or reconnect so the next read can clear the fault.
+- That read is a guard, not the safety function. The hardwired emergency stop and the motor overloads are unchanged.
 
 ## Bench checks
 

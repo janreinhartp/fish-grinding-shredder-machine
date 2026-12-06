@@ -30,14 +30,14 @@ static const setting_field_t FIELDS[UI_SETTING_COUNT] = {
     FIELD_U("Grinder startup", grinder_startup_ms, 0, 120000, 100),
     FIELD_U("Shredder startup", shredder_startup_ms, 0, 120000, 100),
     FIELD_U("Door open", door_open_ms, 0, 120000, 100),
-    FIELD_U("Discharge", discharge_ms, 0, 300000, 100),
+    FIELD_U("Max discharge", discharge_ms, 1000, 300000, 100),
     FIELD_U("Door close", door_close_ms, 0, 120000, 100),
     FIELD_U("Shredder run-on", shredder_run_on_ms, 0, 300000, 100),
     FIELD_U("Grinder run-on", grinder_run_on_ms, 0, 300000, 100),
 };
 
 static const int BATCH_FIELDS[] = {0, 1, 2, 3, 4};
-static const int PROCESS_FIELDS[] = {7, 9, 10, 11};
+static const int PROCESS_FIELDS[] = {7, 8, 9, 10, 11};
 
 static int64_t field_get(const machine_settings_t *s, const setting_field_t *f) {
     const unsigned char *base = (const unsigned char *)s + f->offset;
@@ -94,6 +94,16 @@ static void clear_manual_flags(ui_model_t *ui) {
 
 static bool faulted(const ui_view_t *view) {
     return view->state == MACHINE_FAULT || view->fault != FAULT_NONE;
+}
+
+static bool clear_fault_allowed(const ui_view_t *view) {
+    if (!faulted(view) || !view->link_ok) {
+        return false;
+    }
+    if (view->fault == FAULT_IO_RELATIONSHIP) {
+        return view->relation == IO_RELATION_OK;
+    }
+    return true;
 }
 
 static bool automatic_cycle(machine_state_t state) {
@@ -173,7 +183,7 @@ static void leave_to_dashboard(ui_model_t *ui, const ui_view_t *view, operator_e
 
 static void open_choice(ui_model_t *ui, const ui_view_t *view, int action, operator_event_t *command) {
     if (action == 0) {
-        if (faulted(view) && view->link_ok) {
+        if (clear_fault_allowed(view)) {
             emit(command, CMD_ACK_FAULT, false);
             go(ui, UI_SCREEN_DASHBOARD, 0);
         }
@@ -307,15 +317,17 @@ void ui_on_confirm(ui_model_t *ui, const ui_view_t *view, operator_event_t *comm
 
 void ui_on_start(ui_model_t *ui, const ui_view_t *view, operator_event_t *command) {
     none(command);
-    (void)view;
-    if (ui != NULL && ui_start_allowed(ui)) {
+    if (ui == NULL || view == NULL || view->relation != IO_RELATION_OK) {
+        return;
+    }
+    if (ui_start_allowed(ui)) {
         emit(command, CMD_START, false);
     }
 }
 
 void ui_on_stop(ui_model_t *ui, const ui_view_t *view, operator_event_t *command) {
     none(command);
-    if (ui == NULL || view == NULL) {
+    if (ui == NULL || view == NULL || view->relation != IO_RELATION_OK) {
         return;
     }
     if (view->state == MACHINE_MANUAL) {
@@ -380,6 +392,31 @@ const char *ui_setting_label(int index) {
         return FIELDS[index].label;
     }
     return "";
+}
+
+const char *ui_fault_name(fault_cause_t fault) {
+    switch (fault) {
+    case FAULT_IO_LINK:
+        return "I/O link";
+    case FAULT_DISCHARGE_TIMEOUT:
+        return "Discharge timeout";
+    case FAULT_IO_RELATIONSHIP:
+        return "I/O relay mode";
+    case FAULT_NONE:
+        return "";
+    }
+    return "";
+}
+
+void ui_relation_text(io_relation_t relation, uint16_t value, char *out, size_t out_len) {
+    if (out == NULL || out_len == 0) {
+        return;
+    }
+    if (relation == IO_RELATION_UNKNOWN) {
+        snprintf(out, out_len, "Relay mode  --");
+        return;
+    }
+    snprintf(out, out_len, "Relay mode  0x%04X", (unsigned)value);
 }
 
 const char *ui_instruction(const ui_view_t *view) {
@@ -498,7 +535,7 @@ bool ui_row_enabled(const ui_model_t *ui, const ui_view_t *view, int row) {
     if (ui->screen == UI_SCREEN_MENU) {
         int action = menu_action(view, row);
         if (action == 0) {
-            return view->link_ok;
+            return clear_fault_allowed(view);
         }
         if (action == MENU_MANUAL) {
             return ui_manual_allowed(view->state);

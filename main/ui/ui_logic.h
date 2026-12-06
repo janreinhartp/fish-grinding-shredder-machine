@@ -57,6 +57,7 @@ typedef struct {
     bool shredder;
     bool grinder;
     bool door;
+    io_relation_t relation;
 } ui_view_t;
 
 void ui_init(ui_model_t *ui, const machine_settings_t *settings);
@@ -83,6 +84,8 @@ void ui_on_settings_saved(ui_model_t *ui, bool ok);
 void ui_format_weight(int32_t grams, char *out, size_t out_len);
 void ui_format_time(uint32_t ms, char *out, size_t out_len);
 const char *ui_setting_label(int index);
+const char *ui_fault_name(fault_cause_t fault);
+void ui_relation_text(io_relation_t relation, uint16_t value, char *out, size_t out_len);
 
 const char *ui_instruction(const ui_view_t *view);
 int ui_progress_pct(const ui_view_t *view);

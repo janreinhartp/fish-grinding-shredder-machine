@@ -34,5 +34,8 @@ bool machine_settings_valid(const machine_settings_t *settings) {
     if (settings->reset_threshold_g < 0 || settings->reset_threshold_g >= settings->target_g) {
         return false;
     }
+    if (settings->discharge_ms < 1000) {
+        return false;
+    }
     return true;
 }

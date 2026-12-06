@@ -46,7 +46,11 @@ Use `-B build/idf` when `build/host` also exists. `idf.py set-target` refuses to
 
 The knob moves the selection. A press on the dashboard opens Auto, Manual, and Settings. A press on any other screen returns to the dashboard and discards an unsaved settings edit. A hold does nothing. KO confirms the selected row. It does not start or stop.
 
-Green starts a batch only from the dashboard or Auto, and only when the machine is idle, armed, and the weight is ready. Red stops the automatic cycle. During manual, red leaves manual and turns the outputs off. Neither button clears a fault. Clear fault is a menu row, and it works only when the I/O link is healthy.
+Green starts a batch only from the dashboard or Auto, and only when the machine is idle, armed, the weight is ready, and the I/O relationship read is unrelated. Red stops the automatic cycle. During manual, red leaves manual and turns the outputs off. Neither button clears a fault. Clear fault is a menu row. It works only when the I/O link is healthy. A relationship fault also needs the last read to be unrelated.
+
+If the bin does not read empty within the maximum discharge time, the machine faults and turns every output off. The default is 10 s and the shortest setting is 1 s. A stored record below 1 s fails validation and the defaults load. The batch latches that time, so a settings change during the batch does not move it. Process shows the field as Max discharge, in seconds. The state line names the cause `Discharge timeout`, `I/O link`, or `I/O relay mode`. When the link is healthy, the instruction band says Open the menu to clear. After Clear fault, the machine is idle and arms again only when the bin reads empty and stable. This timeout is a process fault. The hardwired emergency stop and the motor overloads are unchanged.
+
+The firmware reads the N4D8B08 relationship register `0x00FD` at boot and whenever the I/O link returns. It never writes `0x00FD` or `0x00FE`. Until that read succeeds, green, red, and Start do nothing and the machine does not fault for this reason. A value other than `0x0000` faults, turns every output off, and the state line says `I/O relay mode`. System shows the last value. A failed read counts as an I/O link fault. Clear fault then needs a healthy link and a later read of `0x0000`, which means correcting the module by hand and then power-cycling it or reconnecting. This is a guard. The hardwired emergency stop and the motor overloads are unchanged.
 
 Green and red are N4D8B08 inputs, not ESP32 pins. A press is two fresh on polls and does not repeat while held. KO is GPIO 6, active low, and must stay down for 20 ms. Saving settings writes them to NVS and publishes them to the core. Back, or a knob press, throws away an unsaved edit. Weights on the panel are kilograms with two decimals. `25000` grams is `25.00 kg`.
 
@@ -59,7 +63,7 @@ Initial profile:
 | Bus | Value |
 |---|---|
 | UART | UART 1, TX GPIO 17, RX GPIO 18, 9600 8N1. No direction pin. GPIO 16 stays open. |
-| Scale | Slave 1, function `0x03`, register 0, count 2, signed 32-bit big-endian grams |
+| Scale | Slave 1, function `0x03`, register 0, count 2, signed 32-bit, low word first (QLST manual), unverified on the bench |
 | Outputs | Slave 2, function `0x0F`, coil 0, count 3. Bit 0 shredder, bit 1 grinder, bit 2 door open |
 | Inputs | Same slave, function `0x03`, registers `0x0081` and `0x0082`. Input 1 green, input 2 red. `0x0001` is pressed. The module's input-to-output relationship must be unrelated. |
 | Panel | ST7789 on SPI2, SCLK 4, MOSI 5, CS 7, DC 8, RST 9, backlight 10 active high, 20 MHz, `swap_xy` on, `mirror_x` on, color inversion on. No MISO. |

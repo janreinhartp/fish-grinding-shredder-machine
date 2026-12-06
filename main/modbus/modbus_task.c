@@ -71,6 +71,33 @@ static void publish_link(bool link_ok, modbus_status_t status) {
     status_bus_set_io(&io);
 }
 
+/* Read 0x00FD only. Never write 0x00FD or 0x00FE: 0x00FD selects whether a button
+ * drives a relay by itself, and 0x00FE sets the baud (5 is a factory reset back to
+ * self-locking). The operator sets 0x00FD to 0x0000 by hand.
+ * A failed read is a link failure, not a wrong value. Returns true when the read succeeded.
+ */
+static bool read_relation(const modbus_link_t *link, const profile_io_t *cfg, modbus_status_t *out_status) {
+    uint16_t value = 0;
+    modbus_status_t status = MODBUS_ERR_ARGUMENT;
+    if (cfg->relation_count == 1) {
+        status = modbus_read_registers(link, cfg->slave, cfg->relation_function, cfg->relation_reg,
+                                       cfg->relation_count, &value);
+    }
+    if (out_status != NULL) {
+        *out_status = status;
+    }
+    io_snapshot_t io = status_bus_get_io();
+    bool read_ok = status == MODBUS_OK;
+    io.relation = io_relation_classify(read_ok, value, cfg->relation_required);
+    if (read_ok) {
+        io.relation_value = value;
+    } else {
+        ESP_LOGW(TAG, "relationship read failed (modbus status %d)", (int)status);
+    }
+    status_bus_set_io(&io);
+    return read_ok;
+}
+
 static void poll_inputs(const modbus_link_t *link, const profile_io_t *cfg) {
     if (cfg->input_count != 2) {
         return;
@@ -116,13 +143,23 @@ void modbus_task(void *arg) {
     bool image_known = false; /* true once the slave has accepted last_byte */
     uint8_t last_byte = 0;
     uint32_t last_write_ms = 0;
+    bool need_relation_read = true; /* once after boot, before inputs are trusted */
+    bool link_was_ok = false;      /* local; the snapshot starts true before any write */
 
     TickType_t wake = xTaskGetTickCount();
     const TickType_t period = pdMS_TO_TICKS(profile->timing.poll_ms);
 
     for (;;) {
         poll_scale(link, &profile->scale);
-        poll_inputs(link, &profile->io);
+
+        if (need_relation_read) {
+            modbus_status_t relation_status = MODBUS_OK;
+            if (read_relation(link, &profile->io, &relation_status)) {
+                need_relation_read = false;
+            } else {
+                publish_link(false, relation_status);
+            }
+        }
 
         machine_status_t machine = status_bus_get_machine();
         uint8_t wanted = coil_byte(&machine.outputs);
@@ -130,15 +167,35 @@ void modbus_task(void *arg) {
         bool refresh_due = (now - last_write_ms) >= profile->timing.refresh_ms;
         if (!image_known || wanted != last_byte || refresh_due) {
             modbus_status_t status = write_outputs(link, &profile->io, wanted);
-            publish_link(status == MODBUS_OK, status);
-            if (status == MODBUS_OK) {
+            bool write_ok = status == MODBUS_OK;
+            bool ok = write_ok;
+            /* Lost to OK, including the first accepted write: re-read before inputs. */
+            if (write_ok && !link_was_ok) {
+                modbus_status_t relation_status = MODBUS_OK;
+                if (read_relation(link, &profile->io, &relation_status)) {
+                    need_relation_read = false;
+                } else {
+                    ok = false;
+                    status = relation_status;
+                    need_relation_read = true;
+                }
+            }
+            publish_link(ok, status);
+            link_was_ok = ok;
+            if (ok) {
                 image_known = true;
                 last_byte = wanted;
                 last_write_ms = now;
             } else {
                 image_known = false; /* retry on the next poll */
-                ESP_LOGW(TAG, "coil write failed (modbus status %d)", (int)status);
+                if (!write_ok) {
+                    ESP_LOGW(TAG, "coil write failed (modbus status %d)", (int)status);
+                }
             }
+        }
+
+        if (!need_relation_read) {
+            poll_inputs(link, &profile->io);
         }
 
         vTaskDelayUntil(&wake, period > 0 ? period : 1);

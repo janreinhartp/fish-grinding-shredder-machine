@@ -109,7 +109,7 @@ XY-S485 GND -- common reference -- scale GND -- N4D8B08 GND
 
 Coil 0 is the shredder contactor command (DO1). Coil 1 is the grinder (DO2). Coil 2 is the door-open command (DO3). Those coil outputs stay on the N4D8B08. They do not land on ESP32 pins.
 
-Input 1 is the green start button. Input 2 is the red stop button. A register value of `0x0001` means pressed. The firmware reads those two registers on each poll and does not write register `0x00FD`. Before either button is used, set the module's input-to-output relationship to unrelated (`0x0000`) so an input cannot operate a relay by itself. The hardware emergency stop stays off the ESP32.
+Input 1 is the green start button. Input 2 is the red stop button. A register value of `0x0001` means pressed. The firmware reads those two registers on each poll and does not write register `0x00FD` or `0x00FE`. It reads `0x00FD` at boot and when the I/O link returns, and faults if the value is not unrelated (`0x0000`). Before either button is used, set that register by hand so an input cannot operate a relay by itself. The hardware emergency stop stays off the ESP32.
 
 Bus rules:
 

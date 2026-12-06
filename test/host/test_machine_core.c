@@ -16,7 +16,7 @@ static void feed(machine_core_t *core, uint32_t *now, int32_t grams, bool valid,
     const operator_event_t *next = cmd;
     while ((*now - start) <= duration_ms) {
         scale_sample_t sample = {.grams = grams, .valid = valid};
-        machine_core_step(core, *now, sample, io_ok, start_allowed, next);
+        machine_core_step(core, *now, sample, io_ok, IO_RELATION_OK, start_allowed, next);
         next = NULL;
         *now += 10;
     }
@@ -25,7 +25,14 @@ static void feed(machine_core_t *core, uint32_t *now, int32_t grams, bool valid,
 static void once(machine_core_t *core, uint32_t *now, int32_t grams, bool valid,
                  bool io_ok, bool start_allowed, const operator_event_t *cmd) {
     scale_sample_t sample = {.grams = grams, .valid = valid};
-    machine_core_step(core, *now, sample, io_ok, start_allowed, cmd);
+    machine_core_step(core, *now, sample, io_ok, IO_RELATION_OK, start_allowed, cmd);
+    *now += 10;
+}
+
+static void step_rel(machine_core_t *core, uint32_t *now, int32_t grams, bool io_ok,
+                     io_relation_t relation, const operator_event_t *cmd) {
+    scale_sample_t sample = {.grams = grams, .valid = true};
+    machine_core_step(core, *now, sample, io_ok, relation, true, cmd);
     *now += 10;
 }
 
@@ -75,6 +82,10 @@ static void test_invalid_settings_fall_back_to_defaults(void) {
     bad.reset_threshold_g = bad.target_g;
     EXPECT(!machine_core_set_settings(&core, &bad));
     EXPECT_EQ_INT(core.settings.reset_threshold_g, 500);
+    bad = machine_settings_defaults();
+    bad.discharge_ms = 0;
+    EXPECT(!machine_core_init(&core, &bad));
+    EXPECT_EQ_INT(core.settings.discharge_ms, 10000);
 }
 
 static void test_stable_when_spread_within_tolerance(void) {
@@ -231,7 +242,7 @@ static void test_scale_loss_during_process_does_not_finish(void) {
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
     once(&core, &now, 26400, true, true, false, &START_CMD);
     (void)step_until(&core, &now, 26400, MACHINE_DISCHARGING, 800);
-    feed(&core, &now, 0, false, true, true, NULL, 60000);
+    feed(&core, &now, 0, false, true, true, NULL, 2000);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_DISCHARGING);
     EXPECT(st(&core)->scale_warning);
     EXPECT(st(&core)->outputs.grinder);
@@ -249,7 +260,7 @@ static void test_weight_stays_high_does_not_start_second_batch(void) {
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
     once(&core, &now, 26400, true, true, false, &START_CMD);
     (void)step_until(&core, &now, 26400, MACHINE_DISCHARGING, 800);
-    feed(&core, &now, 26400, true, true, true, NULL, 20000);
+    feed(&core, &now, 26400, true, true, true, NULL, 2000);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_DISCHARGING);
     EXPECT(st(&core)->outputs.grinder);
     EXPECT(st(&core)->outputs.shredder);
@@ -450,6 +461,227 @@ static void test_door_close_outlasts_run_on(void) {
     EXPECT_EQ_INT((now - 10) - entered, 3000);
 }
 
+static void enter_discharge(machine_core_t *core, uint32_t *now, const machine_settings_t *s) {
+    machine_core_init(core, s);
+    arm_at(core, now, s->stable_ms);
+    feed(core, now, 26000, true, true, true, NULL, s->stable_ms);
+    once(core, now, 26000, true, true, false, &START_CMD);
+    if (s->door_open_ms == 0) {
+        once(core, now, 26000, true, true, true, NULL);
+    } else {
+        (void)step_until(core, now, 26000, MACHINE_DISCHARGING, 2000);
+    }
+    EXPECT_EQ_INT(st(core)->state, MACHINE_DISCHARGING);
+}
+
+static void test_discharge_timeout_faults(void) {
+    machine_core_t core;
+    machine_settings_t s = machine_settings_defaults();
+    s.stable_ms = 500;
+    s.door_open_ms = 0;
+    s.discharge_ms = 1000;
+    uint32_t now = 0;
+    enter_discharge(&core, &now, &s);
+    uint32_t entered = now - 10;
+    while (st(&core)->state == MACHINE_DISCHARGING) {
+        once(&core, &now, 26000, true, true, true, NULL);
+    }
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_FAULT);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_DISCHARGE_TIMEOUT);
+    EXPECT_EQ_INT((now - 10) - entered, 1000);
+    EXPECT(!st(&core)->outputs.shredder);
+    EXPECT(!st(&core)->outputs.grinder);
+    EXPECT(!st(&core)->outputs.door_open);
+    EXPECT(!st(&core)->batch_armed);
+}
+
+static void test_empty_before_discharge_timeout_runs_on(void) {
+    machine_core_t core;
+    machine_settings_t s = machine_settings_defaults();
+    s.stable_ms = 200;
+    s.door_open_ms = 0;
+    s.discharge_ms = 1500;
+    uint32_t now = 0;
+    enter_discharge(&core, &now, &s);
+    uint32_t entered = now - 10;
+    while ((now - entered) < 1000) {
+        once(&core, &now, 26000, true, true, true, NULL);
+    }
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_DISCHARGING);
+    while (st(&core)->state == MACHINE_DISCHARGING && (now - entered) <= 1200) {
+        once(&core, &now, 100, true, true, true, NULL);
+    }
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_MOTOR_RUNON);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_NONE);
+    EXPECT(!st(&core)->outputs.door_open);
+    EXPECT(st(&core)->outputs.shredder);
+    EXPECT(st(&core)->outputs.grinder);
+}
+
+static void test_discharge_timeout_clear_needs_healthy_link(void) {
+    machine_core_t core;
+    machine_settings_t s = machine_settings_defaults();
+    s.stable_ms = 500;
+    s.door_open_ms = 0;
+    s.discharge_ms = 1000;
+    uint32_t now = 0;
+    enter_discharge(&core, &now, &s);
+    while (st(&core)->state == MACHINE_DISCHARGING) {
+        once(&core, &now, 26000, true, true, true, NULL);
+    }
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_DISCHARGE_TIMEOUT);
+    operator_event_t ack = {.type = CMD_ACK_FAULT, .level = false};
+    once(&core, &now, 26000, true, false, true, &ack);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_FAULT);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_DISCHARGE_TIMEOUT);
+    once(&core, &now, 26000, true, true, true, &ack);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_NONE);
+    EXPECT(!st(&core)->batch_armed);
+    feed(&core, &now, 26000, true, true, true, NULL, 500);
+    EXPECT(!st(&core)->batch_armed);
+    feed(&core, &now, 100, true, true, true, NULL, 500);
+    EXPECT(st(&core)->batch_armed);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
+}
+
+static void test_discharge_timeout_uses_latched_cycle(void) {
+    machine_core_t core;
+    machine_settings_t s = machine_settings_defaults();
+    s.stable_ms = 500;
+    s.door_open_ms = 0;
+    s.discharge_ms = 2000;
+    uint32_t now = 0;
+    enter_discharge(&core, &now, &s);
+    uint32_t entered = now - 10;
+    s.discharge_ms = 1000;
+    EXPECT(machine_core_set_settings(&core, &s));
+    EXPECT_EQ_INT(core.cycle.discharge_ms, 2000);
+    EXPECT_EQ_INT(core.settings.discharge_ms, 1000);
+    while ((now - entered) < 1200) {
+        once(&core, &now, 26000, true, true, true, NULL);
+    }
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_DISCHARGING);
+    while (st(&core)->state == MACHINE_DISCHARGING) {
+        once(&core, &now, 26000, true, true, true, NULL);
+    }
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_FAULT);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_DISCHARGE_TIMEOUT);
+    EXPECT_EQ_INT((now - 10) - entered, 2000);
+}
+
+static void ready_for_start(machine_core_t *core, uint32_t *now) {
+    machine_settings_t s = machine_settings_defaults();
+    machine_core_init(core, &s);
+    arm_at(core, now, 2000);
+    feed(core, now, 26400, true, true, true, NULL, 2000);
+    EXPECT(st(core)->batch_armed);
+    EXPECT_EQ_INT(st(core)->state, MACHINE_IDLE);
+}
+
+static void test_relation_wrong_faults_and_blocks_start(void) {
+    machine_core_t core;
+    uint32_t now = 0;
+    ready_for_start(&core, &now);
+    step_rel(&core, &now, 26400, true, IO_RELATION_WRONG, &START_CMD);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_FAULT);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_IO_RELATIONSHIP);
+    EXPECT(!st(&core)->outputs.shredder);
+    EXPECT(!st(&core)->outputs.grinder);
+    EXPECT(!st(&core)->outputs.door_open);
+}
+
+static void test_relation_unknown_blocks_start_without_fault(void) {
+    machine_core_t core;
+    uint32_t now = 0;
+    ready_for_start(&core, &now);
+    step_rel(&core, &now, 26400, true, IO_RELATION_UNKNOWN, &START_CMD);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_NONE);
+    EXPECT(st(&core)->batch_armed);
+    EXPECT(!st(&core)->outputs.door_open);
+
+    machine_settings_t s = machine_settings_defaults();
+    s.stable_ms = 500;
+    s.door_open_ms = 0;
+    s.discharge_ms = 5000;
+    now = 0;
+    enter_discharge(&core, &now, &s);
+    step_rel(&core, &now, 26000, true, IO_RELATION_UNKNOWN, NULL);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_DISCHARGING);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_NONE);
+}
+
+static void test_relation_ok_starts(void) {
+    machine_core_t core;
+    uint32_t now = 0;
+    ready_for_start(&core, &now);
+    step_rel(&core, &now, 26400, true, IO_RELATION_OK, &START_CMD);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_OPEN_DOOR);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_NONE);
+    EXPECT(st(&core)->outputs.door_open);
+}
+
+static void test_relation_clear_refused_until_ok(void) {
+    machine_core_t core;
+    uint32_t now = 0;
+    ready_for_start(&core, &now);
+    step_rel(&core, &now, 26400, true, IO_RELATION_WRONG, NULL);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_IO_RELATIONSHIP);
+    operator_event_t ack = {.type = CMD_ACK_FAULT, .level = false};
+    step_rel(&core, &now, 26400, true, IO_RELATION_WRONG, &ack);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_FAULT);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_IO_RELATIONSHIP);
+    step_rel(&core, &now, 26400, true, IO_RELATION_UNKNOWN, &ack);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_IO_RELATIONSHIP);
+    step_rel(&core, &now, 26400, false, IO_RELATION_OK, &ack);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_IO_RELATIONSHIP);
+    step_rel(&core, &now, 26400, true, IO_RELATION_OK, &ack);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_NONE);
+    EXPECT(!st(&core)->batch_armed);
+}
+
+static void test_relation_fault_priority(void) {
+    machine_core_t core;
+    machine_settings_t s = machine_settings_defaults();
+    machine_core_init(&core, &s);
+    uint32_t now = 0;
+    step_rel(&core, &now, 0, false, IO_RELATION_WRONG, &START_CMD);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_IO_LINK);
+    EXPECT(!st(&core)->outputs.door_open);
+
+    s.stable_ms = 500;
+    s.door_open_ms = 0;
+    s.discharge_ms = 5000;
+    now = 0;
+    enter_discharge(&core, &now, &s);
+    EXPECT(st(&core)->outputs.shredder);
+    step_rel(&core, &now, 26000, true, IO_RELATION_WRONG, NULL);
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_IO_RELATIONSHIP);
+    EXPECT(!st(&core)->outputs.shredder);
+    EXPECT(!st(&core)->outputs.grinder);
+    EXPECT(!st(&core)->outputs.door_open);
+
+    s.discharge_ms = 1000;
+    now = 0;
+    enter_discharge(&core, &now, &s);
+    uint32_t entered = now - 10;
+    while (st(&core)->state == MACHINE_DISCHARGING) {
+        step_rel(&core, &now, 26000, true, IO_RELATION_OK, NULL);
+    }
+    EXPECT_EQ_INT(st(&core)->fault, FAULT_DISCHARGE_TIMEOUT);
+    EXPECT_EQ_INT((now - 10) - entered, 1000);
+}
+
+static void test_relation_classify(void) {
+    EXPECT_EQ_INT(io_relation_classify(false, 0x0001, 0x0000), IO_RELATION_UNKNOWN);
+    EXPECT_EQ_INT(io_relation_classify(true, 0x0000, 0x0000), IO_RELATION_OK);
+    EXPECT_EQ_INT(io_relation_classify(true, 0x0001, 0x0000), IO_RELATION_WRONG);
+    EXPECT_EQ_INT(io_relation_classify(true, 0x0002, 0x0000), IO_RELATION_WRONG);
+    EXPECT_EQ_INT(io_relation_classify(true, 0x0003, 0x0000), IO_RELATION_WRONG);
+}
+
 static void test_state_names(void) {
     EXPECT_EQ_INT(machine_state_name(MACHINE_START_GRINDER)[0], 'S');
     EXPECT_EQ_INT(machine_state_name(MACHINE_FAULT)[0], 'F');
@@ -478,6 +710,16 @@ int main(void) {
     test_start_command_begins_cycle_when_ready();
     test_start_command_ignored_until_armed();
     test_start_command_ignored_during_fault();
+    test_discharge_timeout_faults();
+    test_empty_before_discharge_timeout_runs_on();
+    test_discharge_timeout_clear_needs_healthy_link();
+    test_discharge_timeout_uses_latched_cycle();
+    test_relation_wrong_faults_and_blocks_start();
+    test_relation_unknown_blocks_start_without_fault();
+    test_relation_ok_starts();
+    test_relation_clear_refused_until_ok();
+    test_relation_fault_priority();
+    test_relation_classify();
     test_state_names();
     if (g_failures != 0) {
         fprintf(stderr, "%d failure(s)\n", g_failures);

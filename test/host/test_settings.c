@@ -1,4 +1,5 @@
 #include "test_harness.h"
+#include "common/crc16.h"
 #include "machine/machine.h"
 #include "settings/settings_codec.h"
 
@@ -45,6 +46,31 @@ static void test_rejects_null_and_zero_tolerance(void) {
     EXPECT(!machine_settings_valid(&s));
 }
 
+static void test_rejects_discharge_below_one_second(void) {
+    machine_settings_t s = machine_settings_defaults();
+    s.discharge_ms = 1000;
+    EXPECT(machine_settings_valid(&s));
+    s.discharge_ms = 999;
+    EXPECT(!machine_settings_valid(&s));
+    uint8_t buf[54];
+    EXPECT(!settings_codec_pack(&s, buf, sizeof buf));
+    s.discharge_ms = 0;
+    EXPECT(!machine_settings_valid(&s));
+
+    s = machine_settings_defaults();
+    EXPECT(settings_codec_pack(&s, buf, sizeof buf));
+    buf[36] = 0;
+    buf[37] = 0;
+    buf[38] = 0;
+    buf[39] = 0;
+    uint16_t crc = crc16_modbus(buf, 52);
+    buf[52] = (uint8_t)crc;
+    buf[53] = (uint8_t)(crc >> 8);
+    machine_settings_t out = machine_settings_defaults();
+    EXPECT(!settings_codec_unpack(buf, sizeof buf, &out));
+    EXPECT_EQ_INT(out.discharge_ms, 10000);
+}
+
 static void test_codec_round_trip(void) {
     machine_settings_t in = machine_settings_defaults();
     in.target_g = 18000;
@@ -77,6 +103,7 @@ int main(void) {
     test_rejects_reset_not_below_target();
     test_rejects_minimum_above_target();
     test_rejects_null_and_zero_tolerance();
+    test_rejects_discharge_below_one_second();
     test_codec_round_trip();
     test_codec_rejects_bad_crc_and_version();
     if (g_failures != 0) {

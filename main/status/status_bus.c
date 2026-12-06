@@ -29,7 +29,13 @@ bool status_bus_init(void) {
         .fault = FAULT_NONE,
         .outputs = {.shredder = false, .grinder = false, .door_open = false},
     };
-    s_io = (io_snapshot_t){.link_ok = true, .attempted = false, .status = MODBUS_OK};
+    s_io = (io_snapshot_t){
+        .link_ok = true,
+        .attempted = false,
+        .status = MODBUS_OK,
+        .relation = IO_RELATION_UNKNOWN,
+        .relation_value = 0,
+    };
     s_scale = (scale_snapshot_t){.grams = 0,
                                  .last_ok = false,
                                  .have_sample = false,
