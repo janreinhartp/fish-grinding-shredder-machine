@@ -1,0 +1,42 @@
+# N4D8B08 reference for this machine
+
+Machine-specific notes for the N4D8B08 I/O module. The manufacturer's facts are in the JRES component note `Knowledge/Components/N4D8B08-rs485-io-module.md` (datasheet `Knowledge/Datasheets/N4D8B08-datasheet.pdf`). The bus wiring and setup are in [rs485-device-setup.md](rs485-device-setup.md).
+
+## How this machine uses it
+
+| Item | Value | Source in firmware |
+|---|---|---|
+| Slave ID | 2 (DIP A1 on, others off) | `main/device/profile.c`, `.io.slave` |
+| Outputs | Shredder = bit 0, grinder = bit 1, door open = bit 2 | `main/modbus/modbus_task.c` |
+| Output write | Function `0x0F`, coil 0, count 3. Rewritten about every 500 ms and on every change. | `profile.c`, `modbus_task.c` |
+| Inputs | Function `0x03`, registers `0x0081` (green) and `0x0082` (red), `0x0001` = pressed | `profile.c`, `modbus_task.c` |
+| Input-to-output relationship | Not written by firmware. Must be set to `0x0000` by hand before the buttons are wired. | [rs485-device-setup.md](rs485-device-setup.md) |
+
+## Firmware against the datasheet
+
+The first row is a conflict. The others are checks, not conflicts.
+
+| Topic | Datasheet | Firmware | Status |
+|---|---|---|---|
+| Output write | Only `0x10` on registers `0x0001` to `0x0008`. Function `0x0F` is not documented. | Sends `0x0F` coils. | **Conflict. Unverified.** Bench test whether the module answers. If it does not, the I/O link faults and the relays are never driven. |
+| Output meaning | `0x0000` = relay close, `0x0001` = relay open. | Bit 1 = on (energize). | **Unverified.** Measure which contact state each bit produces. |
+| Inputs | `0x0001` = on, NPN. | Same. | Matches. |
+| Relationship `0x00FD` | Default `0x0001` self-locking. A factory reset restores it. | Never read at boot. | **Gap.** Add a read-back at boot before buttons are enabled. |
+| Loss of comms | Not documented. | Faults and stops writing. | **Gap.** Outputs may hold their last state. Confirm on the bench. |
+
+## Safety notes
+
+- The hardwired emergency stop, motor power, and overloads stay off this module. The module's outputs only drive contactor and door-controller inputs (see `controller-wiring.md`).
+- Because the module's behaviour without polling is not documented, do not rely on it to drop a motor when the ESP32 stops. The hardwired circuit must handle that case.
+- A factory reset of the module would bring back self-locking. A button press could then operate a relay with no host command.
+
+## Bench checks
+
+Run these with the contactor and motor disconnected, and with one master on the bus.
+
+1. Command shredder on, then off, through Manual on the panel. Measure the output terminals with a meter. Record the contact state for each command.
+2. Confirm the module accepts the `0x0F` write. Check the System screen I/O link reads OK. If it reads Lost, the write was not accepted.
+3. Stop the ESP32 with a channel on. Note whether the relay drops and after how long.
+4. Read `0x00FD` after power-up. Record the value.
+
+Record the results in the commissioning notes, marked as measured.

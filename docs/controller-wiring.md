@@ -32,7 +32,7 @@ KO  PUSH  B  A  BLK  CS  DC  RES  SDA  SCL  VCC  GND
 
 | Silk | ESP32-S3    | Function                                                  |
 | ---- | ----------- | --------------------------------------------------------- |
-| KO   | GPIO 6      | Batch start key, active low. Starts a batch only on Run when the weight is ready. |
+| KO   | GPIO 6      | OK key, active low. Confirms the selected row. It does not start or stop a batch. |
 | PUSH | GPIO 13     | Encoder push button                                       |
 | B    | GPIO 12     | Encoder quadrature B                                      |
 | A    | GPIO 11     | Encoder quadrature A                                      |
@@ -45,7 +45,7 @@ KO  PUSH  B  A  BLK  CS  DC  RES  SDA  SCL  VCC  GND
 | VCC  | 3.3 V       | Module supply. The silk also allows 5 V on this pin only. |
 | GND  | GND         | Logic ground                                              |
 
-`A`, `B`, and `PUSH` are the EC11. The ESP32 enables internal pull-ups on GPIO 11, 12, 13, and 6. Both switches are active low. `KO` is the square start key on the same header, not the encoder common. A press starts a batch only while the Run page is showing and the weight is already at the target and stable.
+`A`, `B`, and `PUSH` are the EC11. The ESP32 enables internal pull-ups on GPIO 11, 12, 13, and 6. Both switches are active low. `KO` is the square OK key on the same header, not the encoder common. It confirms the selected menu, settings, or manual row. It does not start or stop a batch.
 
 Use the ESP32 3.3 V pin for `VCC`. The silk allows 5 V on `VCC`, and the signal pins must still come from the 3.3 V GPIOs above.
 
@@ -56,9 +56,10 @@ One detent is four quadrature edges in the firmware. The firmware crosses phases
 | Action | Result on the panel |
 |---|---|
 | Rotate | Move the selection, or change the value being edited |
-| Short press on `PUSH` | Select or confirm |
-| Hold `PUSH` about 0.8 s on the main screen while idle | Open the mode menu |
-| Hold `PUSH` about 0.8 s on the main screen during a batch | Open stop confirmation |
+| Short press on `PUSH` on the dashboard | Open Auto, Manual, and Settings |
+| Short press on `PUSH` on any other screen | Return to the dashboard. An unsaved settings edit is discarded. From Manual the machine also leaves manual. |
+| `KO` | Confirm the selected row |
+| Hold `PUSH` | Nothing |
 
 The profile swaps X and Y and mirrors X, so the picture is upright with the encoder on the right. `mirror_y` stays off. Changing those flags requires a rebuild.
 
@@ -87,7 +88,7 @@ Power `VCC` from the ESP32 3.3 V pin. `TXD` drives GPIO 18, so that pin has to s
 
 ## 3. RS485 bus
 
-The ESP32 is the only master. The scale and the N4D8B08 are slaves. Wire them as one daisy chain, not a star.
+The ESP32 is the only master. The scale and the N4D8B08 are slaves. Wire them as one daisy chain, not a star. Slave addresses, the QLST calibration, and the N4D8B08 input-to-output setting are in [rs485-device-setup.md](rs485-device-setup.md).
 
 ```text
 ESP32-S3 GPIO 17 TX ---- XY-S485 RXD
@@ -104,9 +105,11 @@ XY-S485 GND -- common reference -- scale GND -- N4D8B08 GND
 | Device | Slave ID | What the master does |
 |---|---:|---|
 | Scale monitor | 1 | Read holding registers 0 and 1, function `0x03` |
-| N4D8B08 | 2 | Write coils 0, 1, and 2, function `0x0F` |
+| N4D8B08 | 2 | Write coils 0, 1, and 2, function `0x0F`. Read inputs 1 and 2 from holding registers `0x0081` and `0x0082`, function `0x03`. |
 
 Coil 0 is the shredder contactor command (DO1). Coil 1 is the grinder (DO2). Coil 2 is the door-open command (DO3). Those coil outputs stay on the N4D8B08. They do not land on ESP32 pins.
+
+Input 1 is the green start button. Input 2 is the red stop button. A register value of `0x0001` means pressed. The firmware reads those two registers on each poll and does not write register `0x00FD`. Before either button is used, set the module's input-to-output relationship to unrelated (`0x0000`) so an input cannot operate a relay by itself. The hardware emergency stop stays off the ESP32.
 
 Bus rules:
 
@@ -119,7 +122,7 @@ Bus rules:
 
 If neither slave answers, swap A and B at the RS485 module and test again. If only one slave answers, that slave's A and B are reversed relative to the other device.
 
-The diagnostics screen shows the scale link, the I/O link, both slave IDs, the baud rate, and the scale register. `Scale OK` and `I/O OK` mean those devices answered a valid Modbus frame.
+The System screen shows the scale link, the I/O link, both slave IDs, the baud rate, and the last Modbus results. `Scale link OK` and `I/O link OK` mean those devices answered a valid Modbus frame.
 
 ## 4. What stays off the ESP32
 
