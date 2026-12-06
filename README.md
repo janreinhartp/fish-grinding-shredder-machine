@@ -24,7 +24,7 @@ cmake --build build/host
 ctest --test-dir build/host --output-on-failure
 ```
 
-A good run ends with `100% tests passed`. The eight programs cover CRC-16/MODBUS, the settings record, the batch state machine, the Modbus master, scale decode and the compiled profile, the encoder, screen navigation, and the square-button debounce. They compile plain C and do not include ESP-IDF headers.
+A good run ends with `100% tests passed`. The nine programs cover CRC-16/MODBUS, the settings record, the batch state machine, the Modbus master, scale decode and the compiled profile, the encoder, screen navigation, the green and red button edges, and the OK-key debounce. They compile plain C and do not include ESP-IDF headers.
 
 ## Build and flash
 
@@ -44,11 +44,11 @@ Use `-B build/idf` when `build/host` also exists. `idf.py set-target` refuses to
 
 ## Operator panel
 
-The knob moves the selection and a press confirms it. A hold goes back one page. The square button starts a batch only on the Run page, and only when the weight is already at the target and stable. The batch does not start by itself.
+The knob moves the selection. A press on the dashboard opens Auto, Manual, and Settings. A press on any other screen returns to the dashboard and discards an unsaved settings edit. A hold does nothing. KO confirms the selected row. It does not start or stop.
 
-A press on Run opens the menu. During a batch, Settings and Diagnostics can be viewed but not changed, and Manual stays closed. A hold on Run during a batch asks to stop. While the I/O link is down, a press on Run opens the menu. Once the link is healthy, that press acknowledges the fault and stays on Run. The square button never acknowledges a fault.
+Green starts a batch only from the dashboard or Auto, and only when the machine is idle, armed, and the weight is ready. Red stops the automatic cycle. During manual, red leaves manual and turns the outputs off. Neither button clears a fault. Clear fault is a menu row, and it works only when the I/O link is healthy.
 
-The encoder switch and the square button are active low. Each must stay the same for 20 ms before it counts. A hold is 800 ms after that stable press. Saving settings writes them to NVS and publishes them to the core. Back throws away the unsaved edit. Weights on the panel are kilograms with two decimals. `25000` grams is `25.00 kg`.
+Green and red are N4D8B08 inputs, not ESP32 pins. A press is two fresh on polls and does not repeat while held. KO is GPIO 6, active low, and must stay down for 20 ms. Saving settings writes them to NVS and publishes them to the core. Back, or a knob press, throws away an unsaved edit. Weights on the panel are kilograms with two decimals. `25000` grams is `25.00 kg`.
 
 ## Changing the machine
 
@@ -61,8 +61,9 @@ Initial profile:
 | UART | UART 1, TX GPIO 17, RX GPIO 18, 9600 8N1. No direction pin. GPIO 16 stays open. |
 | Scale | Slave 1, function `0x03`, register 0, count 2, signed 32-bit big-endian grams |
 | Outputs | Slave 2, function `0x0F`, coil 0, count 3. Bit 0 shredder, bit 1 grinder, bit 2 door open |
+| Inputs | Same slave, function `0x03`, registers `0x0081` and `0x0082`. Input 1 green, input 2 red. `0x0001` is pressed. The module's input-to-output relationship must be unrelated. |
 | Panel | ST7789 on SPI2, SCLK 4, MOSI 5, CS 7, DC 8, RST 9, backlight 10 active high, 20 MHz, `swap_xy` on, `mirror_x` on, color inversion on. No MISO. |
-| Encoder | A GPIO 11, B GPIO 12, switch GPIO 13, start GPIO 6, active low, pull-ups |
+| Encoder | A GPIO 11, B GPIO 12, switch GPIO 13, OK GPIO 6, active low, pull-ups |
 
 The decoder treats a low switch as pressed. Quadrature debounce (2 ms), steps per detent (4), button debounce (20 ms), and long press (800 ms) are compiled into `main/ui/encoder_decode.c`. The same numbers are stored on the profile for the record. Editing only `profile.timing` does not change the decoder.
 
@@ -73,10 +74,10 @@ NVS namespace is `machine`, key `cfg`. The record is 54 bytes: version 1, twelve
 | Path | Role |
 |---|---|
 | `main/machine/` | State machine and the 10 ms control task |
-| `main/modbus/` | RTU master and the scale poll / coil writer |
+| `main/modbus/` | RTU master, scale poll, coil writer, and the green/red input poll |
 | `main/settings/` | Settings codec and NVS store |
 | `main/status/` | Mutex snapshots and the operator command queue |
-| `main/ui/` | Encoder decoder and screen logic, host-tested |
+| `main/ui/` | Encoder decoder, OK key, green/red edges, and screen logic, host-tested |
 | `main/hmi/` | ST7789, encoder GPIO, and the LVGL task |
 | `main/device/` | Compiled profile, scale decode, and the UART board |
 | `test/host/` | Host test programs |
