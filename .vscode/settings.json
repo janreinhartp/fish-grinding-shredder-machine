@@ -1,0 +1,13 @@
+{
+  "idf.extensionActivationMode": "always",
+  "idf.currentSetup": "C:\\esp\\v6.1\\esp-idf",
+  "idf.buildPath": "${workspaceFolder}/build/idf",
+  "idf.flashType": "UART",
+  "idf.openOcdConfigs": [
+    "board/esp32s3-builtin.cfg"
+  ],
+  "idf.sdkconfigDefaults": [
+    "sdkconfig.defaults"
+  ],
+  "idf.port": "COM10"
+}
