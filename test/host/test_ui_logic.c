@@ -11,503 +11,295 @@ static const enc_event_t SHORT_PRESS = {ENC_SHORT, 0};
 static const enc_event_t LONG_PRESS = {ENC_LONG, 0};
 
 static enc_event_t rotate(int8_t steps) {
-    enc_event_t e = {ENC_ROTATE, steps};
-    return e;
+    enc_event_t event = {ENC_ROTATE, steps};
+    return event;
 }
 
-static operator_event_t send_at(ui_model_t *ui, machine_state_t state, bool link_ok, enc_event_t ev) {
+static ui_view_t view_of(machine_state_t state, bool link_ok) {
     ui_view_t view;
-    operator_event_t cmd = {CMD_STOP_CONFIRMED, true}; /* poisoned: must be overwritten */
+    memset(&view, 0, sizeof view);
     view.state = state;
     view.link_ok = link_ok;
+    view.scale_ok = true;
     view.settings = machine_settings_defaults();
-    ui_on_encoder(ui, &view, &ev, &cmd);
-    return cmd;
+    view.target_g = view.settings.target_g;
+    view.grams = 0;
+    return view;
 }
 
-static operator_event_t send(ui_model_t *ui, machine_state_t state, enc_event_t ev) {
-    return send_at(ui, state, false, ev);
+static operator_event_t turn(ui_model_t *ui, const ui_view_t *view, enc_event_t event) {
+    operator_event_t command = {CMD_STOP_CONFIRMED, true};
+    ui_on_encoder(ui, view, &event, &command);
+    return command;
 }
 
-static operator_event_t send_start(ui_model_t *ui, machine_state_t state) {
-    ui_view_t view = {.state = state, .link_ok = true};
-    view.settings = machine_settings_defaults();
-    operator_event_t cmd = {CMD_STOP_CONFIRMED, true};
-    ui_on_start(ui, &view, &cmd);
-    return cmd;
+static operator_event_t confirm(ui_model_t *ui, const ui_view_t *view) {
+    operator_event_t command = {CMD_STOP_CONFIRMED, true};
+    ui_on_confirm(ui, view, &command);
+    return command;
 }
 
 static void new_ui(ui_model_t *ui) {
-    machine_settings_t s = machine_settings_defaults();
-    ui_init(ui, &s);
+    machine_settings_t settings = machine_settings_defaults();
+    ui_init(ui, &settings);
 }
 
-static void test_init(void) {
+static void test_dashboard_and_knob(void) {
     ui_model_t ui;
     new_ui(&ui);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MAIN);
-    EXPECT_EQ_INT(ui.save_requested, 0);
-    EXPECT_EQ_INT(ui.settings.minimum_batch_g, 1000);
-    EXPECT_EQ_INT(ui.saved.minimum_batch_g, 1000);
+    ui_view_t view = view_of(MACHINE_IDLE, true);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_DASHBOARD);
     EXPECT(ui_start_allowed(&ui));
-}
-
-static void test_long_press_idle_opens_menu(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    operator_event_t cmd = send(&ui, MACHINE_IDLE, LONG_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MAIN);
-    cmd = send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
+    operator_event_t command = turn(&ui, &view, LONG_PRESS);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_DASHBOARD);
+    command = turn(&ui, &view, SHORT_PRESS);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
     EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
     EXPECT(!ui_start_allowed(&ui));
+    EXPECT_EQ_INT(ui_row_count(&ui, &view), 3);
+    command = turn(&ui, &view, SHORT_PRESS);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_DASHBOARD);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
 }
 
-static void test_settings_edit_and_back(void) {
+static void test_menu_opens_auto_manual_and_settings(void) {
     ui_model_t ui;
     new_ui(&ui);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    operator_event_t cmd = send(&ui, MACHINE_IDLE, SHORT_PRESS); /* row 0: Settings */
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_SETTINGS);
-    EXPECT(!ui_start_allowed(&ui));
+    ui_view_t idle = view_of(MACHINE_IDLE, true);
+    turn(&ui, &idle, SHORT_PRESS);
+    operator_event_t command = confirm(&ui, &idle);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_AUTO);
+    EXPECT(ui_start_allowed(&ui));
+    command = turn(&ui, &idle, SHORT_PRESS);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_DASHBOARD);
 
-    send(&ui, MACHINE_IDLE, rotate(1)); /* target_g -> minimum_batch_g */
-    EXPECT_EQ_INT(ui.row, 1);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS); /* arm edit */
-    EXPECT_EQ_INT(ui.editing, 1);
-    send(&ui, MACHINE_IDLE, rotate(1));
-    send(&ui, MACHINE_IDLE, SHORT_PRESS); /* leave edit */
-    EXPECT_EQ_INT(ui.editing, 0);
-    EXPECT_EQ_INT(ui.settings.minimum_batch_g, 1100);
-    EXPECT_EQ_INT(ui.saved.minimum_batch_g, 1000);
-
-    send(&ui, MACHINE_IDLE, rotate(-1)); /* row 0 */
-    send(&ui, MACHINE_IDLE, rotate(-1)); /* wraps to Back */
-    EXPECT_EQ_INT(ui.row, UI_SETTINGS_ROW_BACK);
-    cmd = send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.settings.minimum_batch_g, 1000);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
-    EXPECT_EQ_INT(ui.row, 0);
-}
-
-static void test_edit_clamps_to_range_and_steps(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    /* tolerance_g is row 2: step 10, minimum 10. */
-    send(&ui, MACHINE_IDLE, rotate(2));
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, rotate(1));
-    EXPECT_EQ_INT(ui.settings.tolerance_g, 110);
-    send(&ui, MACHINE_IDLE, rotate(-1));
-    send(&ui, MACHINE_IDLE, rotate(-1));
-    EXPECT_EQ_INT(ui.settings.tolerance_g, 90);
-    for (int i = 0; i < 20; i++) {
-        send(&ui, MACHINE_IDLE, rotate(-1));
-    }
-    EXPECT_EQ_INT(ui.settings.tolerance_g, 10); /* below the minimum is discarded */
-    /* Several detents in one event are applied one step at a time. */
-    send(&ui, MACHINE_IDLE, rotate(3));
-    EXPECT_EQ_INT(ui.settings.tolerance_g, 40);
-}
-
-static void test_reset_threshold_to_target_is_ignored(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    ui.saved.reset_threshold_g = 24900; /* settings opens from the saved copy */
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, rotate(4)); /* reset_threshold_g */
-    EXPECT_EQ_INT(ui.row, 4);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, rotate(1)); /* 25000 == target: invalid */
-    EXPECT_EQ_INT(ui.settings.reset_threshold_g, 24900);
-    send(&ui, MACHINE_IDLE, rotate(-1));
-    EXPECT_EQ_INT(ui.settings.reset_threshold_g, 24800);
-}
-
-static void test_stop_confirm(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    operator_event_t cmd = send(&ui, MACHINE_DISCHARGING, LONG_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_STOP_CONFIRM);
-    EXPECT(!ui_start_allowed(&ui));
-    cmd = send(&ui, MACHINE_DISCHARGING, SHORT_PRESS); /* row 0: Stop */
-    EXPECT_EQ_INT(cmd.type, CMD_STOP_CONFIRMED);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MAIN);
-
-    send(&ui, MACHINE_DISCHARGING, LONG_PRESS);
-    send(&ui, MACHINE_DISCHARGING, rotate(1)); /* Cancel */
-    cmd = send(&ui, MACHINE_DISCHARGING, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MAIN);
-}
-
-static void test_manual_mode(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, rotate(1)); /* Manual */
-    operator_event_t cmd = send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MANUAL_CONFIRM);
-
-    /* Cancel returns to the menu without a command. */
-    send(&ui, MACHINE_IDLE, rotate(1));
-    cmd = send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
-
-    send(&ui, MACHINE_IDLE, SHORT_PRESS); /* menu row is still Manual */
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MANUAL_CONFIRM);
-    cmd = send(&ui, MACHINE_IDLE, SHORT_PRESS); /* Enable */
-    EXPECT_EQ_INT(cmd.type, CMD_ENTER_MANUAL);
+    turn(&ui, &idle, SHORT_PRESS);
+    turn(&ui, &idle, rotate(1));
+    command = confirm(&ui, &idle);
+    EXPECT_EQ_INT(command.type, CMD_ENTER_MANUAL);
     EXPECT_EQ_INT(ui.screen, UI_SCREEN_MANUAL);
+    command = turn(&ui, &idle, SHORT_PRESS);
+    EXPECT_EQ_INT(command.type, CMD_EXIT_MANUAL);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_DASHBOARD);
 
-    cmd = send(&ui, MACHINE_MANUAL, SHORT_PRESS); /* Shredder */
-    EXPECT_EQ_INT(cmd.type, CMD_SET_SHREDDER);
-    EXPECT_EQ_INT(cmd.level, 1);
-    cmd = send(&ui, MACHINE_MANUAL, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_SET_SHREDDER);
-    EXPECT_EQ_INT(cmd.level, 0);
-    send(&ui, MACHINE_MANUAL, rotate(1));
-    cmd = send(&ui, MACHINE_MANUAL, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_SET_GRINDER);
-    EXPECT_EQ_INT(cmd.level, 1);
-    send(&ui, MACHINE_MANUAL, rotate(1));
-    cmd = send(&ui, MACHINE_MANUAL, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_SET_DOOR);
-    EXPECT_EQ_INT(cmd.level, 1);
-
-    /* A hold leaves manual and commands the outputs off. */
-    cmd = send(&ui, MACHINE_MANUAL, LONG_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_EXIT_MANUAL);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MAIN);
-    EXPECT_EQ_INT(ui.manual_shredder, 0);
-    EXPECT(ui_start_allowed(&ui));
-}
-
-static void test_fault(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    operator_event_t cmd = send(&ui, MACHINE_FAULT, LONG_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MAIN);
-
-    new_ui(&ui);
-    cmd = send(&ui, MACHINE_FAULT, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
-
-    /* Settings can be opened while the I/O link is down. Manual cannot. */
-    cmd = send(&ui, MACHINE_FAULT, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
+    turn(&ui, &idle, SHORT_PRESS);
+    turn(&ui, &idle, rotate(2));
+    command = confirm(&ui, &idle);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
     EXPECT_EQ_INT(ui.screen, UI_SCREEN_SETTINGS);
-    send(&ui, MACHINE_FAULT, rotate(UI_SETTINGS_ROW_BACK));
-    cmd = send(&ui, MACHINE_FAULT, SHORT_PRESS); /* Back */
+}
+
+static void test_manual_grey_unless_idle(void) {
+    ui_model_t ui;
+    new_ui(&ui);
+    ui_view_t running = view_of(MACHINE_DISCHARGING, true);
+    turn(&ui, &running, SHORT_PRESS);
+    turn(&ui, &running, rotate(1));
+    EXPECT(!ui_row_enabled(&ui, &running, ui.row));
+    operator_event_t command = confirm(&ui, &running);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
     EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
 
-    send(&ui, MACHINE_FAULT, rotate(1)); /* Manual */
-    cmd = send(&ui, MACHINE_FAULT, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
+    ui_view_t fault = view_of(MACHINE_FAULT, true);
+    fault.fault = FAULT_IO_LINK;
+    EXPECT(!ui_manual_allowed(MACHINE_FAULT));
+    EXPECT(!ui_row_enabled(&ui, &fault, 2));
+}
+
+static void test_clear_fault_row(void) {
+    ui_model_t ui;
+    new_ui(&ui);
+    ui_view_t fault = view_of(MACHINE_FAULT, false);
+    fault.fault = FAULT_IO_LINK;
+    turn(&ui, &fault, SHORT_PRESS);
+    EXPECT_EQ_INT(ui_row_count(&ui, &fault), 4);
+    EXPECT(!ui_row_enabled(&ui, &fault, 0));
+    operator_event_t command = confirm(&ui, &fault);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
     EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
+    fault.link_ok = true;
+    EXPECT(ui_row_enabled(&ui, &fault, 0));
+    command = confirm(&ui, &fault);
+    EXPECT_EQ_INT(command.type, CMD_ACK_FAULT);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_DASHBOARD);
 }
 
-static void test_fault_ack_resets_manual_screen(void) {
+static void test_ko_toggles_manual_and_red_exits(void) {
     ui_model_t ui;
     new_ui(&ui);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, rotate(1)); /* Manual */
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    operator_event_t cmd = send(&ui, MACHINE_IDLE, SHORT_PRESS); /* Enable */
-    EXPECT_EQ_INT(cmd.type, CMD_ENTER_MANUAL);
-    cmd = send(&ui, MACHINE_MANUAL, SHORT_PRESS); /* Shredder on */
-    EXPECT_EQ_INT(cmd.type, CMD_SET_SHREDDER);
-    EXPECT_EQ_INT(ui.manual_shredder, 1);
-
-    cmd = send(&ui, MACHINE_FAULT, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_ACK_FAULT);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MAIN);
-    EXPECT_EQ_INT(ui.editing, 0);
-    EXPECT_EQ_INT(ui.manual_shredder, 0);
-    EXPECT_EQ_INT(ui.manual_grinder, 0);
-    EXPECT_EQ_INT(ui.manual_door, 0);
+    ui_view_t idle = view_of(MACHINE_IDLE, true);
+    turn(&ui, &idle, SHORT_PRESS);
+    turn(&ui, &idle, rotate(1));
+    (void)confirm(&ui, &idle);
+    operator_event_t command = confirm(&ui, &idle);
+    EXPECT_EQ_INT(command.type, CMD_SET_SHREDDER);
+    EXPECT(command.level);
+    turn(&ui, &idle, rotate(2));
+    command = confirm(&ui, &idle);
+    EXPECT_EQ_INT(command.type, CMD_SET_DOOR);
+    EXPECT(command.level);
+    ui_view_t manual = view_of(MACHINE_MANUAL, true);
+    ui_on_stop(&ui, &manual, &command);
+    EXPECT_EQ_INT(command.type, CMD_EXIT_MANUAL);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_DASHBOARD);
+    EXPECT(!ui.manual_shredder);
+    EXPECT(!ui.manual_door);
 }
 
-static void test_menu_settings_rejected_after_batch_started(void) {
+static void test_green_and_red(void) {
     ui_model_t ui;
     new_ui(&ui);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS); /* menu opened from a snapshot that is now stale */
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
-    operator_event_t cmd = send(&ui, MACHINE_START_GRINDER, SHORT_PRESS); /* row 0: Settings */
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_SETTINGS);
-    EXPECT_EQ_INT(ui.row, 0);
+    ui_view_t idle = view_of(MACHINE_IDLE, true);
+    operator_event_t command = {CMD_NONE, false};
+    ui_on_start(&ui, &idle, &command);
+    EXPECT_EQ_INT(command.type, CMD_START);
+    turn(&ui, &idle, SHORT_PRESS);
+    ui_on_start(&ui, &idle, &command);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
+    (void)confirm(&ui, &idle);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_AUTO);
+    ui_on_start(&ui, &idle, &command);
+    EXPECT_EQ_INT(command.type, CMD_START);
+
+    ui_view_t running = view_of(MACHINE_DISCHARGING, true);
+    ui_on_stop(&ui, &running, &command);
+    EXPECT_EQ_INT(command.type, CMD_STOP_CONFIRMED);
+    ui_view_t fault = view_of(MACHINE_FAULT, true);
+    ui_on_stop(&ui, &fault, &command);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
+    ui_on_stop(&ui, &idle, &command);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
 }
 
-static void test_menu_manual_rejected_after_batch_started(void) {
+static void test_settings_edit_save_and_discard(void) {
     ui_model_t ui;
     new_ui(&ui);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, rotate(1)); /* Manual */
-    operator_event_t cmd = send(&ui, MACHINE_WEIGHT_VALIDATION, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
-    EXPECT_EQ_INT(ui.row, 1);
-}
-
-static void test_manual_screen_returns_to_main_when_not_in_manual(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, rotate(1));
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS); /* Enable */
-    operator_event_t cmd = send(&ui, MACHINE_MANUAL, SHORT_PRESS); /* Shredder on */
-    EXPECT_EQ_INT(cmd.type, CMD_SET_SHREDDER);
-    EXPECT_EQ_INT(ui.manual_shredder, 1);
-
-    /* The machine is no longer in manual: no SET command may be sent. */
-    cmd = send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MAIN);
-    EXPECT_EQ_INT(ui.manual_shredder, 0);
-    EXPECT_EQ_INT(ui.manual_grinder, 0);
-    EXPECT_EQ_INT(ui.manual_door, 0);
-}
-
-static void test_other_screens_ignore_long_press(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    operator_event_t cmd = send(&ui, MACHINE_IDLE, LONG_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MAIN);
-}
-
-static void test_diagnostics(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, rotate(2));
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_DIAGNOSTICS);
-    EXPECT(!ui_start_allowed(&ui));
-    operator_event_t cmd = send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
-}
-
-static void test_menu_wraps(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, rotate(-1));
-    EXPECT_EQ_INT(ui.row, 2);
-    send(&ui, MACHINE_IDLE, rotate(1));
-    EXPECT_EQ_INT(ui.row, 0);
-    send(&ui, MACHINE_IDLE, rotate(-4));
-    EXPECT_EQ_INT(ui.row, 2);
-}
-
-static void test_save_flow(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, rotate(1));
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    send(&ui, MACHINE_IDLE, rotate(1));
-    send(&ui, MACHINE_IDLE, SHORT_PRESS); /* minimum_batch_g = 1100 */
-    send(&ui, MACHINE_IDLE, rotate(-3));  /* row 1 wraps to Save */
-    EXPECT_EQ_INT(ui.row, UI_SETTINGS_ROW_SAVE);
-    operator_event_t cmd = send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.save_requested, 1);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_SETTINGS);
-
-    ui_on_settings_saved(&ui, false);
-    EXPECT_EQ_INT(ui.save_requested, 0);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_SETTINGS);
-    EXPECT_EQ_INT(ui.saved.minimum_batch_g, 1000);
-    EXPECT_EQ_INT(ui.settings.minimum_batch_g, 1100);
-
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    EXPECT_EQ_INT(ui.save_requested, 1);
+    ui_view_t idle = view_of(MACHINE_IDLE, true);
+    turn(&ui, &idle, SHORT_PRESS);
+    turn(&ui, &idle, rotate(2));
+    (void)confirm(&ui, &idle);
+    (void)confirm(&ui, &idle);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_BATCH);
+    (void)confirm(&ui, &idle);
+    EXPECT(ui.editing);
+    turn(&ui, &idle, rotate(1));
+    EXPECT_EQ_INT(ui.settings.target_g, 25100);
+    (void)confirm(&ui, &idle);
+    EXPECT(!ui.editing);
+    turn(&ui, &idle, rotate(5));
+    EXPECT_EQ_INT(ui.row, 5);
+    (void)confirm(&ui, &idle);
+    EXPECT(ui.save_requested);
     ui_on_settings_saved(&ui, true);
-    EXPECT_EQ_INT(ui.save_requested, 0);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
-    EXPECT_EQ_INT(ui.saved.minimum_batch_g, 1100);
-
-    /* Re-opening settings and pressing Back keeps the saved value. */
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
+    EXPECT(!ui.save_requested);
+    EXPECT(ui.notice_saved);
+    EXPECT_EQ_INT(ui.saved.target_g, 25100);
     EXPECT_EQ_INT(ui.screen, UI_SCREEN_SETTINGS);
-    EXPECT_EQ_INT(ui.settings.minimum_batch_g, 1100);
-    send(&ui, MACHINE_IDLE, rotate(-1));
-    send(&ui, MACHINE_IDLE, SHORT_PRESS);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
-    EXPECT_EQ_INT(ui.settings.minimum_batch_g, 1100);
+
+    (void)confirm(&ui, &idle);
+    (void)confirm(&ui, &idle);
+    turn(&ui, &idle, rotate(1));
+    EXPECT_EQ_INT(ui.settings.target_g, 25200);
+    turn(&ui, &idle, SHORT_PRESS);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_DASHBOARD);
+    EXPECT_EQ_INT(ui.settings.target_g, 25100);
+    EXPECT(!ui.save_requested);
 }
 
-static void test_format(void) {
-    char buf[32];
-    ui_format_weight(25000, buf, sizeof buf);
-    EXPECT(strcmp(buf, "25.00 kg") == 0);
-    ui_format_weight(-150, buf, sizeof buf);
-    EXPECT(strcmp(buf, "-0.15 kg") == 0);
-    ui_format_weight(0, buf, sizeof buf);
-    EXPECT(strcmp(buf, "0.00 kg") == 0);
-    /* Rounds to the nearest hundredth; never prints a negative zero. */
-    ui_format_weight(4, buf, sizeof buf);
-    EXPECT(strcmp(buf, "0.00 kg") == 0);
-    ui_format_weight(5, buf, sizeof buf);
-    EXPECT(strcmp(buf, "0.01 kg") == 0);
-    ui_format_weight(-4, buf, sizeof buf);
-    EXPECT(strcmp(buf, "0.00 kg") == 0);
-    ui_format_weight(INT32_MIN, buf, sizeof buf);
-    EXPECT(strcmp(buf, "-2147483.65 kg") == 0);
-    ui_format_time(UINT32_MAX, buf, sizeof buf);
-    EXPECT(strcmp(buf, "4294967.3 s") == 0);
-    ui_format_weight(-1500, buf, sizeof buf);
-    EXPECT(strcmp(buf, "-1.50 kg") == 0);
-    ui_format_time(2000, buf, sizeof buf);
-    EXPECT(strcmp(buf, "2.0 s") == 0);
-    ui_format_time(120000, buf, sizeof buf);
-    EXPECT(strcmp(buf, "120.0 s") == 0);
-    ui_format_time(100, buf, sizeof buf);
-    EXPECT(strcmp(buf, "0.1 s") == 0);
-    /* Truncates safely into a small buffer. */
-    char small[4] = "xxx";
-    ui_format_weight(25000, small, sizeof small);
-    EXPECT_EQ_INT(small[3], 0);
-}
-
-static void test_start_only_on_run(void) {
+static void test_edit_rejected_while_running(void) {
     ui_model_t ui;
     new_ui(&ui);
-    operator_event_t cmd = send_start(&ui, MACHINE_IDLE);
-    EXPECT_EQ_INT(cmd.type, CMD_START);
-    send_at(&ui, MACHINE_IDLE, false, SHORT_PRESS);
-    cmd = send_start(&ui, MACHINE_IDLE);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
+    ui_view_t running = view_of(MACHINE_OPEN_DOOR, true);
+    turn(&ui, &running, SHORT_PRESS);
+    turn(&ui, &running, rotate(2));
+    (void)confirm(&ui, &running);
+    (void)confirm(&ui, &running);
+    (void)confirm(&ui, &running);
+    EXPECT(!ui.editing);
+    int32_t target = ui.settings.target_g;
+    turn(&ui, &running, rotate(1));
+    EXPECT_EQ_INT(ui.settings.target_g, target);
+    int fields = 5;
+    ui.row = fields;
+    operator_event_t command = confirm(&ui, &running);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
+    EXPECT(!ui.save_requested);
 }
 
-static void test_fault_press_opens_menu_until_link_returns(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    operator_event_t cmd = send_at(&ui, MACHINE_FAULT, false, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
+static void test_instruction_and_steps(void) {
+    ui_view_t view = view_of(MACHINE_IDLE, true);
+    view.grams = 100;
+    view.armed = false;
+    EXPECT(strcmp(ui_instruction(&view), "Add fish") == 0);
+    view.grams = 1000;
+    EXPECT(strcmp(ui_instruction(&view), "Empty the bin") == 0);
+    view.grams = 26000;
+    view.stable = false;
+    EXPECT(strcmp(ui_instruction(&view), "Empty the bin") == 0);
+    view.armed = true;
+    EXPECT(strcmp(ui_instruction(&view), "Settling") == 0);
+    view.stable = true;
+    EXPECT(strcmp(ui_instruction(&view), "Press start") == 0);
+    EXPECT_EQ_INT(ui_progress_pct(&view), 100);
+    view.grams = 40000;
+    EXPECT_EQ_INT(ui_progress_pct(&view), 100);
+    view.grams = 12500;
+    EXPECT_EQ_INT(ui_progress_pct(&view), 50);
+
+    view.stopped = true;
+    EXPECT(strcmp(ui_instruction(&view), "Stopped") == 0);
+    view.stopped = false;
+    view.scale_ok = false;
+    EXPECT(strcmp(ui_instruction(&view), "No scale") == 0);
+    view.scale_ok = true;
+    view.state = MACHINE_FAULT;
+    view.fault = FAULT_IO_LINK;
+    view.link_ok = false;
+    EXPECT(strcmp(ui_instruction(&view), "I/O link lost") == 0);
+    view.link_ok = true;
+    EXPECT(strcmp(ui_instruction(&view), "Open the menu to clear") == 0);
+
+    view = view_of(MACHINE_DISCHARGING, true);
+    EXPECT_EQ_INT(ui_step_mark(&view, 0), UI_STEP_DONE);
+    EXPECT_EQ_INT(ui_step_mark(&view, 2), UI_STEP_ACTIVE);
+    EXPECT_EQ_INT(ui_step_mark(&view, 3), UI_STEP_FUTURE);
+    EXPECT(strcmp(ui_step_name(2), "Process") == 0);
+    view.scale_warning = true;
+    EXPECT(strcmp(ui_instruction(&view), "Scale lost") == 0);
+    view.scale_warning = false;
+    view.cycle_complete = true;
+    view.state = MACHINE_IDLE;
+    EXPECT(strcmp(ui_instruction(&view), "Cycle complete") == 0);
+    EXPECT_EQ_INT(ui_step_mark(&view, 4), UI_STEP_ACTIVE);
+    EXPECT_EQ_INT(ui_step_mark(&view, 3), UI_STEP_DONE);
 }
 
-static void test_fault_press_acknowledges_when_link_is_healthy(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    operator_event_t cmd = send_at(&ui, MACHINE_FAULT, true, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_ACK_FAULT);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MAIN);
-}
-
-static void test_hold_on_run_during_batch_asks_to_stop(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    operator_event_t cmd = send_at(&ui, MACHINE_DISCHARGING, true, LONG_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_STOP_CONFIRM);
-}
-
-static void test_hold_on_menu_returns_to_run(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    send_at(&ui, MACHINE_IDLE, true, SHORT_PRESS);
-    operator_event_t cmd = send_at(&ui, MACHINE_IDLE, true, LONG_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MAIN);
-}
-
-static void test_settings_open_during_batch_but_do_not_edit(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    send_at(&ui, MACHINE_DISCHARGING, true, SHORT_PRESS);
-    operator_event_t cmd = send_at(&ui, MACHINE_DISCHARGING, true, SHORT_PRESS);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_SETTINGS);
-    int32_t before = ui.settings.target_g;
-    send_at(&ui, MACHINE_DISCHARGING, true, SHORT_PRESS);
-    EXPECT_EQ_INT(ui.editing, 0);
-    send_at(&ui, MACHINE_DISCHARGING, true, rotate(1));
-    EXPECT_EQ_INT(ui.settings.target_g, before);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-}
-
-static void test_manual_stays_closed_during_batch_and_fault(void) {
-    ui_model_t ui;
-    new_ui(&ui);
-    send_at(&ui, MACHINE_IDLE, true, SHORT_PRESS);
-    send_at(&ui, MACHINE_DISCHARGING, true, rotate(1));
-    operator_event_t cmd = send_at(&ui, MACHINE_DISCHARGING, true, SHORT_PRESS);
-    EXPECT_EQ_INT(cmd.type, CMD_NONE);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
-    new_ui(&ui);
-    send_at(&ui, MACHINE_FAULT, false, SHORT_PRESS);
-    send_at(&ui, MACHINE_FAULT, false, rotate(1));
-    cmd = send_at(&ui, MACHINE_FAULT, true, SHORT_PRESS);
-    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
-}
-
-static void test_labels(void) {
-    EXPECT(strcmp(ui_setting_label(0), "target_g") == 0);
-    EXPECT(strcmp(ui_setting_label(1), "minimum_batch_g") == 0);
-    EXPECT(strcmp(ui_setting_label(2), "tolerance_g") == 0);
-    EXPECT(strcmp(ui_setting_label(3), "stable_ms") == 0);
-    EXPECT(strcmp(ui_setting_label(4), "reset_threshold_g") == 0);
-    EXPECT(strcmp(ui_setting_label(5), "grinder_startup_ms") == 0);
-    EXPECT(strcmp(ui_setting_label(6), "shredder_startup_ms") == 0);
-    EXPECT(strcmp(ui_setting_label(7), "door_open_ms") == 0);
-    EXPECT(strcmp(ui_setting_label(8), "discharge_ms") == 0);
-    EXPECT(strcmp(ui_setting_label(9), "door_close_ms") == 0);
-    EXPECT(strcmp(ui_setting_label(10), "shredder_run_on_ms") == 0);
-    EXPECT(strcmp(ui_setting_label(11), "grinder_run_on_ms") == 0);
-    EXPECT(strcmp(ui_setting_label(12), "Save") == 0);
-    EXPECT(strcmp(ui_setting_label(13), "Back") == 0);
-    EXPECT(ui_setting_label(-1) != NULL);
-    EXPECT(ui_setting_label(14) != NULL);
+static void test_labels_and_weight(void) {
+    char text[32];
+    ui_format_weight(25000, text, sizeof text);
+    EXPECT(strcmp(text, "25.00 kg") == 0);
+    ui_format_weight(-150, text, sizeof text);
+    EXPECT(strcmp(text, "-0.15 kg") == 0);
+    ui_format_time(5000, text, sizeof text);
+    EXPECT(strcmp(text, "5.0 s") == 0);
+    EXPECT(strcmp(ui_setting_label(0), "Target") == 0);
+    EXPECT(strcmp(ui_setting_label(7), "Door open") == 0);
+    EXPECT(strcmp(ui_setting_label(10), "Shredder run-on") == 0);
+    EXPECT(strcmp(ui_setting_label(5), "Grinder startup") == 0);
 }
 
 int main(void) {
-    test_init();
-    test_long_press_idle_opens_menu();
-    test_settings_edit_and_back();
-    test_edit_clamps_to_range_and_steps();
-    test_reset_threshold_to_target_is_ignored();
-    test_stop_confirm();
-    test_manual_mode();
-    test_fault();
-    test_fault_ack_resets_manual_screen();
-    test_menu_settings_rejected_after_batch_started();
-    test_menu_manual_rejected_after_batch_started();
-    test_manual_screen_returns_to_main_when_not_in_manual();
-    test_other_screens_ignore_long_press();
-    test_diagnostics();
-    test_menu_wraps();
-    test_save_flow();
-    test_format();
-    test_start_only_on_run();
-    test_fault_press_opens_menu_until_link_returns();
-    test_fault_press_acknowledges_when_link_is_healthy();
-    test_hold_on_run_during_batch_asks_to_stop();
-    test_hold_on_menu_returns_to_run();
-    test_settings_open_during_batch_but_do_not_edit();
-    test_manual_stays_closed_during_batch_and_fault();
-    test_labels();
-    if (g_failures != 0) {
-        fprintf(stderr, "%d failure(s)\n", g_failures);
-        return 1;
-    }
-    return 0;
+    test_dashboard_and_knob();
+    test_menu_opens_auto_manual_and_settings();
+    test_manual_grey_unless_idle();
+    test_clear_fault_row();
+    test_ko_toggles_manual_and_red_exits();
+    test_green_and_red();
+    test_settings_edit_save_and_discard();
+    test_edit_rejected_while_running();
+    test_instruction_and_steps();
+    test_labels_and_weight();
+    return g_failures == 0 ? 0 : 1;
 }

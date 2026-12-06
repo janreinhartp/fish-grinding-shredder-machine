@@ -1,12 +1,11 @@
 #include "ui/ui_logic.h"
 
-#include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
-enum { MENU_SETTINGS = 0, MENU_MANUAL, MENU_DIAGNOSTICS, MENU_ROWS };
-enum { STOP_STOP = 0, STOP_CANCEL, STOP_ROWS };
-enum { CONFIRM_ENABLE = 0, CONFIRM_CANCEL, CONFIRM_ROWS };
+enum { MENU_AUTO = 1, MENU_MANUAL = 2, MENU_SETTINGS = 3 };
 enum { MANUAL_SHREDDER = 0, MANUAL_GRINDER, MANUAL_DOOR, MANUAL_BACK, MANUAL_ROWS };
+enum { GROUP_BATCH = 0, GROUP_PROCESS, GROUP_SYSTEM, GROUP_ROWS };
 
 typedef struct {
     const char *label;
@@ -17,25 +16,28 @@ typedef struct {
     int64_t step;
 } setting_field_t;
 
-#define FIELD_S(name, lo, hi, st) \
-    {#name, offsetof(machine_settings_t, name), true, (lo), (hi), (st)}
-#define FIELD_U(name, lo, hi, st) \
-    {#name, offsetof(machine_settings_t, name), false, (lo), (hi), (st)}
+#define FIELD_S(label, name, lo, hi, st) \
+    {label, offsetof(machine_settings_t, name), true, (lo), (hi), (st)}
+#define FIELD_U(label, name, lo, hi, st) \
+    {label, offsetof(machine_settings_t, name), false, (lo), (hi), (st)}
 
 static const setting_field_t FIELDS[UI_SETTING_COUNT] = {
-    FIELD_S(target_g, 100, 50000, 100),
-    FIELD_S(minimum_batch_g, 100, 50000, 100),
-    FIELD_S(tolerance_g, 10, 2000, 10),
-    FIELD_U(stable_ms, 500, 30000, 100),
-    FIELD_S(reset_threshold_g, 0, 50000, 100),
-    FIELD_U(grinder_startup_ms, 0, 120000, 100),
-    FIELD_U(shredder_startup_ms, 0, 120000, 100),
-    FIELD_U(door_open_ms, 0, 120000, 100),
-    FIELD_U(discharge_ms, 0, 300000, 100),
-    FIELD_U(door_close_ms, 0, 120000, 100),
-    FIELD_U(shredder_run_on_ms, 0, 300000, 100),
-    FIELD_U(grinder_run_on_ms, 0, 300000, 100),
+    FIELD_S("Target", target_g, 100, 50000, 100),
+    FIELD_S("Minimum batch", minimum_batch_g, 100, 50000, 100),
+    FIELD_S("Tolerance", tolerance_g, 10, 2000, 10),
+    FIELD_U("Stable time", stable_ms, 500, 30000, 100),
+    FIELD_S("Reset threshold", reset_threshold_g, 0, 50000, 100),
+    FIELD_U("Grinder startup", grinder_startup_ms, 0, 120000, 100),
+    FIELD_U("Shredder startup", shredder_startup_ms, 0, 120000, 100),
+    FIELD_U("Door open", door_open_ms, 0, 120000, 100),
+    FIELD_U("Discharge", discharge_ms, 0, 300000, 100),
+    FIELD_U("Door close", door_close_ms, 0, 120000, 100),
+    FIELD_U("Shredder run-on", shredder_run_on_ms, 0, 300000, 100),
+    FIELD_U("Grinder run-on", grinder_run_on_ms, 0, 300000, 100),
 };
+
+static const int BATCH_FIELDS[] = {0, 1, 2, 3, 4};
+static const int PROCESS_FIELDS[] = {7, 9, 10, 11};
 
 static int64_t field_get(const machine_settings_t *s, const setting_field_t *f) {
     const unsigned char *base = (const unsigned char *)s + f->offset;
@@ -54,27 +56,12 @@ static void field_set(machine_settings_t *s, const setting_field_t *f, int64_t v
     }
 }
 
-/* Move the selection by steps, wrapping in both directions. */
 static int wrap_row(int row, int steps, int count) {
-    int r = (row + steps) % count;
-    return r < 0 ? r + count : r;
-}
-
-static int row_count(const ui_model_t *ui) {
-    switch (ui->screen) {
-    case UI_SCREEN_MENU:
-        return MENU_ROWS;
-    case UI_SCREEN_STOP_CONFIRM:
-        return STOP_ROWS;
-    case UI_SCREEN_SETTINGS:
-        return UI_SETTINGS_ROW_COUNT;
-    case UI_SCREEN_MANUAL_CONFIRM:
-        return CONFIRM_ROWS;
-    case UI_SCREEN_MANUAL:
-        return MANUAL_ROWS;
-    default:
+    if (count <= 0) {
         return 0;
     }
+    int r = (row + steps) % count;
+    return r < 0 ? r + count : r;
 }
 
 static void go(ui_model_t *ui, ui_screen_t screen, int row) {
@@ -83,8 +70,67 @@ static void go(ui_model_t *ui, ui_screen_t screen, int row) {
     ui->editing = false;
 }
 
-static void edit_selected(ui_model_t *ui, int steps) {
-    const setting_field_t *f = &FIELDS[ui->row];
+static void none(operator_event_t *command) {
+    command->type = CMD_NONE;
+    command->level = false;
+}
+
+static void emit(operator_event_t *command, operator_cmd_t type, bool level) {
+    command->type = type;
+    command->level = level;
+}
+
+static void discard_edit(ui_model_t *ui) {
+    ui->settings = ui->saved;
+    ui->editing = false;
+    ui->save_requested = false;
+}
+
+static void clear_manual_flags(ui_model_t *ui) {
+    ui->manual_shredder = false;
+    ui->manual_grinder = false;
+    ui->manual_door = false;
+}
+
+static bool faulted(const ui_view_t *view) {
+    return view->state == MACHINE_FAULT || view->fault != FAULT_NONE;
+}
+
+static bool automatic_cycle(machine_state_t state) {
+    return state != MACHINE_IDLE && state != MACHINE_MANUAL && state != MACHINE_FAULT;
+}
+
+static int menu_count(const ui_view_t *view) {
+    return faulted(view) ? 4 : 3;
+}
+
+static int menu_action(const ui_view_t *view, int row) {
+    return faulted(view) ? row : row + 1;
+}
+
+static int group_field_count(ui_screen_t screen) {
+    if (screen == UI_SCREEN_BATCH) {
+        return (int)(sizeof BATCH_FIELDS / sizeof BATCH_FIELDS[0]);
+    }
+    if (screen == UI_SCREEN_PROCESS) {
+        return (int)(sizeof PROCESS_FIELDS / sizeof PROCESS_FIELDS[0]);
+    }
+    return 0;
+}
+
+static int group_field(ui_screen_t screen, int row) {
+    int count = group_field_count(screen);
+    if (row < 0 || row >= count) {
+        return -1;
+    }
+    return screen == UI_SCREEN_BATCH ? BATCH_FIELDS[row] : PROCESS_FIELDS[row];
+}
+
+static void edit_field(ui_model_t *ui, int field, int steps) {
+    if (field < 0 || field >= UI_SETTING_COUNT || steps == 0) {
+        return;
+    }
+    const setting_field_t *f = &FIELDS[field];
     int count = steps < 0 ? -steps : steps;
     int64_t dir = steps < 0 ? -1 : 1;
     for (int i = 0; i < count; i++) {
@@ -101,196 +147,187 @@ static void edit_selected(ui_model_t *ui, int steps) {
     }
 }
 
-static void clear_manual_flags(ui_model_t *ui) {
-    ui->manual_shredder = false;
-    ui->manual_grinder = false;
-    ui->manual_door = false;
+static void on_rotate(ui_model_t *ui, const ui_view_t *view, int steps) {
+    int count = ui_row_count(ui, view);
+    if (count <= 0 || steps == 0) {
+        return;
+    }
+    int field = group_field(ui->screen, ui->row);
+    if (ui->editing && field >= 0 && ui_settings_editable(view->state)) {
+        edit_field(ui, field, steps);
+        return;
+    }
+    ui->editing = false;
+    ui->row = wrap_row(ui->row, steps, count);
 }
 
-static void on_short_press(ui_model_t *ui, machine_state_t state, operator_event_t *command) {
-    switch (ui->screen) {
-    case UI_SCREEN_MENU:
-        /* Manual commands real outputs, so it stays available only from idle.
-         * Settings stays available during an I/O fault so the panel can be checked
-         * with the RS485 plugs disconnected. */
-        if (ui->row == MENU_MANUAL && !ui_manual_allowed(state)) {
-            break;
-        }
-        if (ui->row == MENU_SETTINGS && state == MACHINE_MANUAL) {
-            break;
-        }
-        if (ui->row == MENU_SETTINGS) {
-            ui->settings = ui->saved;
-            go(ui, UI_SCREEN_SETTINGS, 0);
-        } else if (ui->row == MENU_MANUAL) {
-            go(ui, UI_SCREEN_MANUAL_CONFIRM, CONFIRM_ENABLE);
-        } else {
-            go(ui, UI_SCREEN_DIAGNOSTICS, 0);
-        }
-        break;
-    case UI_SCREEN_STOP_CONFIRM:
-        if (ui->row == STOP_STOP) {
-            command->type = CMD_STOP_CONFIRMED;
-        }
-        go(ui, UI_SCREEN_MAIN, 0);
-        break;
-    case UI_SCREEN_MANUAL_CONFIRM:
-        if (ui->row == CONFIRM_ENABLE) {
-            command->type = CMD_ENTER_MANUAL;
-            ui->manual_shredder = false;
-            ui->manual_grinder = false;
-            ui->manual_door = false;
-            go(ui, UI_SCREEN_MANUAL, MANUAL_SHREDDER);
-        } else {
-            go(ui, UI_SCREEN_MENU, MENU_MANUAL);
-        }
-        break;
-    case UI_SCREEN_MANUAL:
-        if (state != MACHINE_MANUAL) {
-            clear_manual_flags(ui);
-            go(ui, UI_SCREEN_MAIN, 0);
-            break;
-        }
-        if (ui->row == MANUAL_SHREDDER) {
-            ui->manual_shredder = !ui->manual_shredder;
-            command->type = CMD_SET_SHREDDER;
-            command->level = ui->manual_shredder;
-        } else if (ui->row == MANUAL_GRINDER) {
-            ui->manual_grinder = !ui->manual_grinder;
-            command->type = CMD_SET_GRINDER;
-            command->level = ui->manual_grinder;
-        } else if (ui->row == MANUAL_DOOR) {
-            ui->manual_door = !ui->manual_door;
-            command->type = CMD_SET_DOOR;
-            command->level = ui->manual_door;
-        } else {
-            command->type = CMD_EXIT_MANUAL;
-            go(ui, UI_SCREEN_MAIN, 0);
-        }
-        break;
-    case UI_SCREEN_SETTINGS:
-        if (ui->row < UI_SETTING_COUNT) {
-            if (ui_settings_editable(state)) {
-                ui->editing = !ui->editing;
-            }
-        } else if (ui->row == UI_SETTINGS_ROW_SAVE) {
-            if (ui_settings_editable(state)) {
-                ui->save_requested = true;
-            }
-        } else {
-            ui->settings = ui->saved;
-            ui->editing = false;
-            go(ui, UI_SCREEN_MENU, MENU_SETTINGS);
-        }
-        break;
-    case UI_SCREEN_DIAGNOSTICS:
-        go(ui, UI_SCREEN_MENU, MENU_DIAGNOSTICS);
-        break;
-    case UI_SCREEN_MAIN:
-    default:
-        break;
+static void leave_to_dashboard(ui_model_t *ui, const ui_view_t *view, operator_event_t *command) {
+    bool exit_manual = ui->screen == UI_SCREEN_MANUAL || view->state == MACHINE_MANUAL;
+    discard_edit(ui);
+    clear_manual_flags(ui);
+    go(ui, UI_SCREEN_DASHBOARD, 0);
+    if (exit_manual) {
+        emit(command, CMD_EXIT_MANUAL, false);
     }
 }
 
-static bool batch_running(machine_state_t state) {
-    return state == MACHINE_WEIGHT_VALIDATION || state == MACHINE_START_GRINDER ||
-           state == MACHINE_START_SHREDDER || state == MACHINE_OPEN_DOOR ||
-           state == MACHINE_DISCHARGING || state == MACHINE_CLOSE_DOOR ||
-           state == MACHINE_MOTOR_RUNON;
-}
-
-static void on_long_press(ui_model_t *ui, machine_state_t state, operator_event_t *command) {
-    switch (ui->screen) {
-    case UI_SCREEN_MAIN:
-        if (batch_running(state)) {
-            go(ui, UI_SCREEN_STOP_CONFIRM, STOP_STOP);
+static void open_choice(ui_model_t *ui, const ui_view_t *view, int action, operator_event_t *command) {
+    if (action == 0) {
+        if (faulted(view) && view->link_ok) {
+            emit(command, CMD_ACK_FAULT, false);
+            go(ui, UI_SCREEN_DASHBOARD, 0);
         }
-        break;
-    case UI_SCREEN_MENU:
-        go(ui, UI_SCREEN_MAIN, 0);
-        break;
-    case UI_SCREEN_SETTINGS:
-        ui->settings = ui->saved;
-        ui->editing = false;
-        go(ui, UI_SCREEN_MENU, MENU_SETTINGS);
-        break;
-    case UI_SCREEN_DIAGNOSTICS:
-        go(ui, UI_SCREEN_MENU, MENU_DIAGNOSTICS);
-        break;
-    case UI_SCREEN_STOP_CONFIRM:
-        go(ui, UI_SCREEN_MAIN, 0);
-        break;
-    case UI_SCREEN_MANUAL_CONFIRM:
-        go(ui, UI_SCREEN_MENU, MENU_MANUAL);
-        break;
-    case UI_SCREEN_MANUAL:
-        command->type = CMD_EXIT_MANUAL;
+        return;
+    }
+    if (action == MENU_AUTO) {
+        go(ui, UI_SCREEN_AUTO, 0);
+        return;
+    }
+    if (action == MENU_MANUAL) {
+        if (!ui_manual_allowed(view->state)) {
+            return;
+        }
         clear_manual_flags(ui);
-        go(ui, UI_SCREEN_MAIN, 0);
-        break;
+        emit(command, CMD_ENTER_MANUAL, false);
+        go(ui, UI_SCREEN_MANUAL, 0);
+        return;
     }
+    if (action == MENU_SETTINGS) {
+        go(ui, UI_SCREEN_SETTINGS, 0);
+    }
+}
+
+static void confirm_manual(ui_model_t *ui, operator_event_t *command) {
+    bool *flag = NULL;
+    operator_cmd_t type = CMD_NONE;
+    if (ui->row == MANUAL_SHREDDER) {
+        flag = &ui->manual_shredder;
+        type = CMD_SET_SHREDDER;
+    } else if (ui->row == MANUAL_GRINDER) {
+        flag = &ui->manual_grinder;
+        type = CMD_SET_GRINDER;
+    } else if (ui->row == MANUAL_DOOR) {
+        flag = &ui->manual_door;
+        type = CMD_SET_DOOR;
+    } else if (ui->row == MANUAL_BACK) {
+        clear_manual_flags(ui);
+        emit(command, CMD_EXIT_MANUAL, false);
+        go(ui, UI_SCREEN_DASHBOARD, 0);
+        return;
+    }
+    if (flag == NULL) {
+        return;
+    }
+    *flag = !*flag;
+    emit(command, type, *flag);
+}
+
+static void confirm_editor(ui_model_t *ui, const ui_view_t *view, operator_event_t *command) {
+    (void)command;
+    int fields = group_field_count(ui->screen);
+    if (ui->row < fields) {
+        if (ui_settings_editable(view->state)) {
+            ui->editing = !ui->editing;
+        }
+        return;
+    }
+    if (ui->row == fields) {
+        if (ui_settings_editable(view->state)) {
+            ui->save_requested = true;
+        }
+        return;
+    }
+    discard_edit(ui);
+    go(ui, UI_SCREEN_SETTINGS, ui->screen == UI_SCREEN_PROCESS ? GROUP_PROCESS : GROUP_BATCH);
 }
 
 void ui_init(ui_model_t *ui, const machine_settings_t *settings) {
-    ui->screen = UI_SCREEN_MAIN;
-    ui->row = 0;
-    ui->editing = false;
-    ui->settings = *settings;
-    ui->saved = *settings;
-    ui->save_requested = false;
-    ui->manual_shredder = false;
-    ui->manual_grinder = false;
-    ui->manual_door = false;
+    memset(ui, 0, sizeof(*ui));
+    if (settings != NULL) {
+        ui->settings = *settings;
+        ui->saved = *settings;
+    }
+    ui->screen = UI_SCREEN_DASHBOARD;
 }
 
 void ui_on_encoder(ui_model_t *ui, const ui_view_t *view, const enc_event_t *event,
                    operator_event_t *command) {
-    command->type = CMD_NONE;
-    command->level = false;
-
-    if (view->state == MACHINE_FAULT && event->type == ENC_SHORT &&
-        (ui->screen == UI_SCREEN_MANUAL || ui->screen == UI_SCREEN_MANUAL_CONFIRM)) {
-        command->type = CMD_ACK_FAULT;
-        clear_manual_flags(ui);
-        go(ui, UI_SCREEN_MAIN, 0);
+    none(command);
+    if (ui == NULL || view == NULL || event == NULL) {
         return;
     }
-
-    if (ui->screen == UI_SCREEN_MAIN && event->type == ENC_SHORT) {
-        if (view->state == MACHINE_FAULT && view->link_ok) {
-            command->type = CMD_ACK_FAULT;
-            clear_manual_flags(ui);
-            go(ui, UI_SCREEN_MAIN, 0);
+    ui->notice_saved = false;
+    if (event->type == ENC_LONG) {
+        return;
+    }
+    if (event->type == ENC_SHORT) {
+        if (ui->screen == UI_SCREEN_DASHBOARD) {
+            go(ui, UI_SCREEN_MENU, 0);
         } else {
-            go(ui, UI_SCREEN_MENU, MENU_SETTINGS);
+            leave_to_dashboard(ui, view, command);
         }
         return;
     }
+    if (event->type == ENC_ROTATE) {
+        on_rotate(ui, view, event->steps);
+    }
+}
 
-    switch (event->type) {
-    case ENC_ROTATE:
-        if (ui->screen == UI_SCREEN_SETTINGS && ui->editing && ui_settings_editable(view->state)) {
-            edit_selected(ui, event->steps);
-        } else if (row_count(ui) > 0) {
-            ui->row = wrap_row(ui->row, event->steps, row_count(ui));
+void ui_on_confirm(ui_model_t *ui, const ui_view_t *view, operator_event_t *command) {
+    none(command);
+    if (ui == NULL || view == NULL) {
+        return;
+    }
+    ui->notice_saved = false;
+    if (!ui_row_enabled(ui, view, ui->row)) {
+        return;
+    }
+    if (ui->screen == UI_SCREEN_MENU) {
+        open_choice(ui, view, menu_action(view, ui->row), command);
+        return;
+    }
+    if (ui->screen == UI_SCREEN_MANUAL) {
+        confirm_manual(ui, command);
+        return;
+    }
+    if (ui->screen == UI_SCREEN_SETTINGS) {
+        if (ui->row == GROUP_BATCH) {
+            go(ui, UI_SCREEN_BATCH, 0);
+        } else if (ui->row == GROUP_PROCESS) {
+            go(ui, UI_SCREEN_PROCESS, 0);
+        } else if (ui->row == GROUP_SYSTEM) {
+            go(ui, UI_SCREEN_SYSTEM, 0);
         }
-        break;
-    case ENC_SHORT:
-        on_short_press(ui, view->state, command);
-        break;
-    case ENC_LONG:
-        on_long_press(ui, view->state, command);
-        break;
+        return;
+    }
+    if (ui->screen == UI_SCREEN_BATCH || ui->screen == UI_SCREEN_PROCESS) {
+        confirm_editor(ui, view, command);
     }
 }
 
 void ui_on_start(ui_model_t *ui, const ui_view_t *view, operator_event_t *command) {
-    command->type = CMD_NONE;
-    command->level = false;
-    if (ui->screen == UI_SCREEN_MAIN) {
-        command->type = CMD_START;
-    }
+    none(command);
     (void)view;
+    if (ui != NULL && ui_start_allowed(ui)) {
+        emit(command, CMD_START, false);
+    }
+}
+
+void ui_on_stop(ui_model_t *ui, const ui_view_t *view, operator_event_t *command) {
+    none(command);
+    if (ui == NULL || view == NULL) {
+        return;
+    }
+    if (view->state == MACHINE_MANUAL) {
+        clear_manual_flags(ui);
+        discard_edit(ui);
+        go(ui, UI_SCREEN_DASHBOARD, 0);
+        emit(command, CMD_EXIT_MANUAL, false);
+        return;
+    }
+    if (automatic_cycle(view->state)) {
+        emit(command, CMD_STOP_CONFIRMED, false);
+    }
 }
 
 bool ui_settings_editable(machine_state_t state) {
@@ -302,16 +339,19 @@ bool ui_manual_allowed(machine_state_t state) {
 }
 
 bool ui_start_allowed(const ui_model_t *ui) {
-    return ui->screen == UI_SCREEN_MAIN;
+    return ui->screen == UI_SCREEN_DASHBOARD || ui->screen == UI_SCREEN_AUTO;
 }
 
 void ui_on_settings_saved(ui_model_t *ui, bool ok) {
     ui->save_requested = false;
-    if (ok) {
-        ui->saved = ui->settings;
-        if (ui->screen == UI_SCREEN_SETTINGS) {
-            go(ui, UI_SCREEN_MENU, MENU_SETTINGS);
-        }
+    if (!ok) {
+        return;
+    }
+    ui->saved = ui->settings;
+    ui->notice_saved = true;
+    ui->editing = false;
+    if (ui->screen == UI_SCREEN_BATCH || ui->screen == UI_SCREEN_PROCESS) {
+        go(ui, UI_SCREEN_SETTINGS, ui->screen == UI_SCREEN_PROCESS ? GROUP_PROCESS : GROUP_BATCH);
     }
 }
 
@@ -339,11 +379,191 @@ const char *ui_setting_label(int index) {
     if (index >= 0 && index < UI_SETTING_COUNT) {
         return FIELDS[index].label;
     }
-    if (index == UI_SETTINGS_ROW_SAVE) {
-        return "Save";
-    }
-    if (index == UI_SETTINGS_ROW_BACK) {
-        return "Back";
-    }
     return "";
+}
+
+const char *ui_instruction(const ui_view_t *view) {
+    if (view == NULL) {
+        return "";
+    }
+    if (faulted(view) && !view->link_ok) {
+        return "I/O link lost";
+    }
+    if (faulted(view)) {
+        return "Open the menu to clear";
+    }
+    if (view->stopped) {
+        return "Stopped";
+    }
+    if (!view->scale_ok) {
+        return "No scale";
+    }
+    if (view->scale_warning) {
+        return "Scale lost";
+    }
+    if (view->cycle_complete || view->state == MACHINE_BATCH_COMPLETE) {
+        return "Cycle complete";
+    }
+    if (view->state == MACHINE_OPEN_DOOR) {
+        return "Open door";
+    }
+    if (view->state == MACHINE_DISCHARGING) {
+        return "Process";
+    }
+    if (view->state == MACHINE_MOTOR_RUNON) {
+        return "Finish";
+    }
+    if (view->state == MACHINE_IDLE && !view->armed && view->grams >= view->settings.reset_threshold_g) {
+        return "Empty the bin";
+    }
+    if (view->state == MACHINE_IDLE && view->grams >= view->target_g && !view->stable) {
+        return "Settling";
+    }
+    if (view->state == MACHINE_IDLE && view->armed && view->stable && view->grams >= view->target_g &&
+        view->grams >= view->settings.minimum_batch_g) {
+        return "Press start";
+    }
+    return "Add fish";
+}
+
+int ui_progress_pct(const ui_view_t *view) {
+    if (view == NULL || view->target_g <= 0 || view->grams <= 0) {
+        return 0;
+    }
+    int64_t pct = ((int64_t)view->grams * 100) / view->target_g;
+    if (pct > 100) {
+        return 100;
+    }
+    return (int)pct;
+}
+
+const char *ui_step_name(int step) {
+    static const char *const names[UI_STEP_COUNT] = {"Weigh", "Open", "Process", "Finish", "Complete"};
+    if (step < 0 || step >= UI_STEP_COUNT) {
+        return "";
+    }
+    return names[step];
+}
+
+ui_step_mark_t ui_step_mark(const ui_view_t *view, int step) {
+    if (view == NULL || step < 0 || step >= UI_STEP_COUNT) {
+        return UI_STEP_FUTURE;
+    }
+    int active = -1;
+    if (!faulted(view) && view->state != MACHINE_MANUAL) {
+        if (view->cycle_complete || view->state == MACHINE_BATCH_COMPLETE) {
+            active = 4;
+        } else if (view->state == MACHINE_MOTOR_RUNON) {
+            active = 3;
+        } else if (view->state == MACHINE_DISCHARGING) {
+            active = 2;
+        } else if (view->state == MACHINE_OPEN_DOOR) {
+            active = 1;
+        } else if (view->state == MACHINE_IDLE) {
+            active = 0;
+        }
+    }
+    if (step == active) {
+        return UI_STEP_ACTIVE;
+    }
+    if (active >= 0 && step < active) {
+        return UI_STEP_DONE;
+    }
+    return UI_STEP_FUTURE;
+}
+
+int ui_row_count(const ui_model_t *ui, const ui_view_t *view) {
+    if (ui == NULL) {
+        return 0;
+    }
+    switch (ui->screen) {
+    case UI_SCREEN_MENU:
+        return view == NULL ? 0 : menu_count(view);
+    case UI_SCREEN_MANUAL:
+        return MANUAL_ROWS;
+    case UI_SCREEN_SETTINGS:
+        return GROUP_ROWS;
+    case UI_SCREEN_BATCH:
+    case UI_SCREEN_PROCESS:
+        return group_field_count(ui->screen) + 2;
+    default:
+        return 0;
+    }
+}
+
+bool ui_row_enabled(const ui_model_t *ui, const ui_view_t *view, int row) {
+    if (ui == NULL || view == NULL || row < 0 || row >= ui_row_count(ui, view)) {
+        return false;
+    }
+    if (ui->screen == UI_SCREEN_MENU) {
+        int action = menu_action(view, row);
+        if (action == 0) {
+            return view->link_ok;
+        }
+        if (action == MENU_MANUAL) {
+            return ui_manual_allowed(view->state);
+        }
+    }
+    return true;
+}
+
+static void format_field(const machine_settings_t *settings, int field, bool editing, char *out, size_t out_len) {
+    const setting_field_t *f = &FIELDS[field];
+    char value[24];
+    if (f->is_signed) {
+        snprintf(value, sizeof value, "%lld g", (long long)field_get(settings, f));
+    } else {
+        ui_format_time((uint32_t)field_get(settings, f), value, sizeof value);
+    }
+    snprintf(out, out_len, "%s%s  %s", editing ? "* " : "", f->label, value);
+}
+
+void ui_row_text(const ui_model_t *ui, const ui_view_t *view, int row, char *out, size_t out_len) {
+    if (out == NULL || out_len == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (ui == NULL || view == NULL || row < 0 || row >= ui_row_count(ui, view)) {
+        return;
+    }
+    if (ui->screen == UI_SCREEN_MENU) {
+        static const char *const fault_rows[] = {"Clear fault", "Auto", "Manual", "Settings"};
+        static const char *const rows[] = {"Auto", "Manual", "Settings"};
+        const char *label = faulted(view) ? fault_rows[row] : rows[row];
+        snprintf(out, out_len, "%s", label);
+        return;
+    }
+    if (ui->screen == UI_SCREEN_SETTINGS) {
+        static const char *const rows[] = {"Batch", "Process", "System"};
+        snprintf(out, out_len, "%s", rows[row]);
+        return;
+    }
+    if (ui->screen == UI_SCREEN_MANUAL) {
+        char time[16];
+        const char *name = "Shredder";
+        const char *level = ui->manual_shredder ? "On" : "Off";
+        uint32_t ms = view->settings.shredder_run_on_ms;
+        if (row == MANUAL_GRINDER) {
+            name = "Grinder";
+            level = ui->manual_grinder ? "On" : "Off";
+            ms = view->settings.grinder_run_on_ms;
+        } else if (row == MANUAL_DOOR) {
+            name = "Door";
+            level = ui->manual_door ? "Open" : "Close";
+            ms = view->settings.door_open_ms;
+        } else if (row == MANUAL_BACK) {
+            snprintf(out, out_len, "Back");
+            return;
+        }
+        ui_format_time(ms, time, sizeof time);
+        snprintf(out, out_len, "%s  %s  %s", name, level, time);
+        return;
+    }
+    int field = group_field(ui->screen, row);
+    if (field >= 0) {
+        format_field(&ui->settings, field, ui->editing && ui->row == row, out, out_len);
+        return;
+    }
+    int fields = group_field_count(ui->screen);
+    snprintf(out, out_len, "%s", row == fields ? "Save" : "Back");
 }

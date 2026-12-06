@@ -54,6 +54,8 @@ static void test_boot_outputs_off_and_disarmed(void) {
     EXPECT(machine_core_init(&core, &s));
     EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
     EXPECT(!st(&core)->batch_armed);
+    EXPECT(!st(&core)->stopped);
+    EXPECT(!st(&core)->cycle_complete);
     EXPECT(!st(&core)->outputs.shredder);
     EXPECT(!st(&core)->outputs.grinder);
     EXPECT(!st(&core)->outputs.door_open);
@@ -121,30 +123,33 @@ static void test_overshoot_runs_one_cycle(void) {
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
     once(&core, &now, 26400, true, true, false, &START_CMD);
-    EXPECT_EQ_INT(st(&core)->state, MACHINE_WEIGHT_VALIDATION);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_OPEN_DOOR);
+    EXPECT(st(&core)->outputs.door_open);
     EXPECT(!st(&core)->outputs.grinder);
+    EXPECT(!st(&core)->outputs.shredder);
     EXPECT_EQ_INT(st(&core)->trigger_weight_g, 26400);
-    uint32_t grinder_at = step_until(&core, &now, 26400, MACHINE_START_GRINDER, 5);
+    uint32_t open_at = now - 10;
+    uint32_t process_at = step_until(&core, &now, 26400, MACHINE_DISCHARGING, 800);
+    EXPECT_EQ_INT(process_at - open_at, 5000);
     EXPECT(st(&core)->outputs.grinder);
-    EXPECT(!st(&core)->outputs.shredder);
-    EXPECT(!st(&core)->outputs.door_open);
-    uint32_t shredder_at = step_until(&core, &now, 26400, MACHINE_START_SHREDDER, 400);
-    EXPECT_EQ_INT(shredder_at - grinder_at, 2000);
     EXPECT(st(&core)->outputs.shredder);
-    step_until(&core, &now, 26400, MACHINE_OPEN_DOOR, 400);
     EXPECT(st(&core)->outputs.door_open);
-    step_until(&core, &now, 26400, MACHINE_DISCHARGING, 800);
-    EXPECT(st(&core)->outputs.door_open);
-    step_until(&core, &now, 26400, MACHINE_CLOSE_DOOR, 1500);
+    feed(&core, &now, 100, true, true, true, NULL, 2000);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_MOTOR_RUNON);
     EXPECT(!st(&core)->outputs.door_open);
     EXPECT(st(&core)->outputs.grinder);
     EXPECT(st(&core)->outputs.shredder);
-    (void)step_until(&core, &now, 26400, MACHINE_MOTOR_RUNON, 800);
-    (void)step_until(&core, &now, 26400, MACHINE_BATCH_COMPLETE, 1200);
+    (void)step_until(&core, &now, 100, MACHINE_BATCH_COMPLETE, 1200);
     EXPECT(!st(&core)->outputs.shredder);
     EXPECT(!st(&core)->outputs.grinder);
-    EXPECT(!st(&core)->outputs.door_open);
-    EXPECT_EQ_INT(machine_state_name(MACHINE_BATCH_COMPLETE)[0], 'B');
+    EXPECT(st(&core)->cycle_complete);
+    EXPECT_EQ_INT(machine_state_name(MACHINE_BATCH_COMPLETE)[0], 'C');
+    once(&core, &now, 100, true, true, true, NULL);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
+    EXPECT(st(&core)->batch_armed);
+    EXPECT(st(&core)->cycle_complete);
+    once(&core, &now, 600, true, true, true, NULL);
+    EXPECT(!st(&core)->cycle_complete);
 }
 
 static void test_shredder_stops_before_grinder(void) {
@@ -155,17 +160,18 @@ static void test_shredder_stops_before_grinder(void) {
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
     once(&core, &now, 26400, true, true, false, &START_CMD);
-    (void)step_until(&core, &now, 26400, MACHINE_START_GRINDER, 5);
-    (void)step_until(&core, &now, 26400, MACHINE_MOTOR_RUNON, 4000);
+    (void)step_until(&core, &now, 26400, MACHINE_DISCHARGING, 800);
+    feed(&core, &now, 100, true, true, true, NULL, 2000);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_MOTOR_RUNON);
     uint32_t entered = now - 10;
     while (st(&core)->outputs.shredder) {
-        once(&core, &now, 26400, true, true, true, NULL);
+        once(&core, &now, 100, true, true, true, NULL);
     }
     EXPECT_EQ_INT((now - 10) - entered, 5000);
     EXPECT(st(&core)->outputs.grinder);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_MOTOR_RUNON);
     while (st(&core)->state != MACHINE_BATCH_COMPLETE) {
-        once(&core, &now, 26400, true, true, true, NULL);
+        once(&core, &now, 100, true, true, true, NULL);
     }
     EXPECT_EQ_INT((now - 10) - entered, 8000);
     EXPECT(!st(&core)->outputs.grinder);
@@ -175,10 +181,7 @@ static void test_zero_delay_one_step_per_state(void) {
     machine_core_t core;
     machine_settings_t s = machine_settings_defaults();
     s.stable_ms = 500;
-    s.grinder_startup_ms = 0;
-    s.shredder_startup_ms = 0;
     s.door_open_ms = 0;
-    s.discharge_ms = 0;
     s.door_close_ms = 0;
     s.shredder_run_on_ms = 0;
     s.grinder_run_on_ms = 0;
@@ -187,20 +190,16 @@ static void test_zero_delay_one_step_per_state(void) {
     arm_at(&core, &now, 500);
     feed(&core, &now, 26000, true, true, true, NULL, 500);
     once(&core, &now, 26000, true, true, false, &START_CMD);
-    EXPECT_EQ_INT(st(&core)->state, MACHINE_WEIGHT_VALIDATION);
-    machine_state_t seen[8];
-    for (int i = 0; i < 8; i++) {
-        once(&core, &now, 26000, true, true, true, NULL);
-        seen[i] = st(&core)->state;
-    }
-    EXPECT_EQ_INT(seen[0], MACHINE_START_GRINDER);
-    EXPECT_EQ_INT(seen[1], MACHINE_START_SHREDDER);
-    EXPECT_EQ_INT(seen[2], MACHINE_OPEN_DOOR);
-    EXPECT_EQ_INT(seen[3], MACHINE_DISCHARGING);
-    EXPECT_EQ_INT(seen[4], MACHINE_CLOSE_DOOR);
-    EXPECT_EQ_INT(seen[5], MACHINE_MOTOR_RUNON);
-    EXPECT_EQ_INT(seen[6], MACHINE_BATCH_COMPLETE);
-    EXPECT_EQ_INT(seen[7], MACHINE_BATCH_COMPLETE);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_OPEN_DOOR);
+    once(&core, &now, 26000, true, true, true, NULL);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_DISCHARGING);
+    feed(&core, &now, 100, true, true, true, NULL, 500);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_MOTOR_RUNON);
+    once(&core, &now, 100, true, true, true, NULL);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_BATCH_COMPLETE);
+    EXPECT(!st(&core)->outputs.shredder);
+    EXPECT(!st(&core)->outputs.grinder);
+    EXPECT(!st(&core)->outputs.door_open);
 }
 
 static void test_scale_loss_before_latch_does_not_start(void) {
@@ -217,10 +216,13 @@ static void test_scale_loss_before_latch_does_not_start(void) {
     EXPECT(st(&core)->batch_armed);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
     once(&core, &now, 26400, true, true, false, &START_CMD);
-    EXPECT_EQ_INT(st(&core)->state, MACHINE_WEIGHT_VALIDATION);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_OPEN_DOOR);
+    EXPECT(!st(&core)->outputs.grinder);
+    EXPECT(!st(&core)->outputs.shredder);
+    EXPECT(st(&core)->outputs.door_open);
 }
 
-static void test_scale_loss_after_latch_finishes_and_blocks_rearm(void) {
+static void test_scale_loss_during_process_does_not_finish(void) {
     machine_core_t core;
     machine_settings_t s = machine_settings_defaults();
     machine_core_init(&core, &s);
@@ -228,19 +230,14 @@ static void test_scale_loss_after_latch_finishes_and_blocks_rearm(void) {
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
     once(&core, &now, 26400, true, true, false, &START_CMD);
-    (void)step_until(&core, &now, 26400, MACHINE_START_GRINDER, 5);
+    (void)step_until(&core, &now, 26400, MACHINE_DISCHARGING, 800);
     feed(&core, &now, 0, false, true, true, NULL, 60000);
-    EXPECT_EQ_INT(st(&core)->state, MACHINE_BATCH_COMPLETE);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_DISCHARGING);
     EXPECT(st(&core)->scale_warning);
-    EXPECT(!st(&core)->outputs.grinder);
-    EXPECT(!st(&core)->outputs.shredder);
-    EXPECT(!st(&core)->outputs.door_open);
-    feed(&core, &now, 0, false, true, true, NULL, 3000);
-    EXPECT_EQ_INT(st(&core)->state, MACHINE_BATCH_COMPLETE);
-    feed(&core, &now, 0, true, true, true, NULL, 2000);
-    EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
-    EXPECT(st(&core)->batch_armed);
-    EXPECT(!st(&core)->scale_warning);
+    EXPECT(st(&core)->outputs.grinder);
+    EXPECT(st(&core)->outputs.shredder);
+    EXPECT(st(&core)->outputs.door_open);
+    EXPECT(!st(&core)->cycle_complete);
 }
 
 static void test_weight_stays_high_does_not_start_second_batch(void) {
@@ -251,10 +248,12 @@ static void test_weight_stays_high_does_not_start_second_batch(void) {
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
     once(&core, &now, 26400, true, true, false, &START_CMD);
-    (void)step_until(&core, &now, 26400, MACHINE_BATCH_COMPLETE, 8000);
-    feed(&core, &now, 26400, true, true, true, NULL, 5000);
-    EXPECT_EQ_INT(st(&core)->state, MACHINE_BATCH_COMPLETE);
-    EXPECT(!st(&core)->batch_armed);
+    (void)step_until(&core, &now, 26400, MACHINE_DISCHARGING, 800);
+    feed(&core, &now, 26400, true, true, true, NULL, 20000);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_DISCHARGING);
+    EXPECT(st(&core)->outputs.grinder);
+    EXPECT(st(&core)->outputs.shredder);
+    EXPECT(!st(&core)->cycle_complete);
 }
 
 static void test_io_fault_and_ack(void) {
@@ -265,7 +264,7 @@ static void test_io_fault_and_ack(void) {
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
     once(&core, &now, 26400, true, true, false, &START_CMD);
-    (void)step_until(&core, &now, 26400, MACHINE_START_GRINDER, 5);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_OPEN_DOOR);
     once(&core, &now, 26400, true, false, true, NULL);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_FAULT);
     EXPECT_EQ_INT(st(&core)->fault, FAULT_IO_LINK);
@@ -298,8 +297,13 @@ static void test_stop_cancels_cycle(void) {
     EXPECT(!st(&core)->outputs.grinder);
     EXPECT(!st(&core)->outputs.shredder);
     EXPECT(!st(&core)->batch_armed);
+    EXPECT(st(&core)->stopped);
     feed(&core, &now, 26400, true, true, true, NULL, 5000);
     EXPECT_EQ_INT(st(&core)->state, MACHINE_IDLE);
+    EXPECT(st(&core)->stopped);
+    feed(&core, &now, 100, true, true, true, NULL, 2000);
+    EXPECT(st(&core)->batch_armed);
+    EXPECT(!st(&core)->stopped);
 }
 
 static void test_manual_only_from_idle_and_exit_forces_off(void) {
@@ -328,10 +332,11 @@ static void test_manual_only_from_idle_and_exit_forces_off(void) {
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
     once(&core, &now, 26400, true, true, false, &START_CMD);
-    (void)step_until(&core, &now, 26400, MACHINE_START_GRINDER, 5);
+    (void)step_until(&core, &now, 26400, MACHINE_DISCHARGING, 800);
     once(&core, &now, 26400, true, true, true, &enter);
-    EXPECT_EQ_INT(st(&core)->state, MACHINE_START_GRINDER);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_DISCHARGING);
     EXPECT(st(&core)->outputs.grinder);
+    EXPECT(st(&core)->outputs.shredder);
 }
 
 static void test_settings_change_does_not_alter_latched_cycle(void) {
@@ -342,11 +347,12 @@ static void test_settings_change_does_not_alter_latched_cycle(void) {
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
     once(&core, &now, 26400, true, true, false, &START_CMD);
-    uint32_t grinder_at = step_until(&core, &now, 26400, MACHINE_START_GRINDER, 5);
-    s.grinder_startup_ms = 9000;
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_OPEN_DOOR);
+    uint32_t opened = now - 10;
+    s.door_open_ms = 9000;
     EXPECT(machine_core_set_settings(&core, &s));
-    uint32_t shredder_at = step_until(&core, &now, 26400, MACHINE_START_SHREDDER, 400);
-    EXPECT_EQ_INT(shredder_at - grinder_at, 2000);
+    uint32_t process_at = step_until(&core, &now, 26400, MACHINE_DISCHARGING, 800);
+    EXPECT_EQ_INT(process_at - opened, 5000);
 }
 
 static void test_start_not_allowed_blocks_start(void) {
@@ -383,8 +389,11 @@ static void test_start_command_begins_cycle_when_ready(void) {
     arm_at(&core, &now, 2000);
     feed(&core, &now, 26400, true, true, true, NULL, 2000);
     once(&core, &now, 26400, true, true, false, &START_CMD);
-    EXPECT_EQ_INT(st(&core)->state, MACHINE_WEIGHT_VALIDATION);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_OPEN_DOOR);
     EXPECT_EQ_INT(st(&core)->trigger_weight_g, 26400);
+    EXPECT(st(&core)->outputs.door_open);
+    EXPECT(!st(&core)->outputs.grinder);
+    EXPECT(!st(&core)->outputs.shredder);
 }
 
 static void test_start_command_ignored_until_armed(void) {
@@ -411,6 +420,36 @@ static void test_start_command_ignored_during_fault(void) {
     EXPECT(!st(&core)->outputs.grinder);
 }
 
+static void test_door_close_outlasts_run_on(void) {
+    machine_core_t core;
+    machine_settings_t s = machine_settings_defaults();
+    s.stable_ms = 500;
+    s.door_open_ms = 0;
+    s.door_close_ms = 3000;
+    s.shredder_run_on_ms = 1000;
+    s.grinder_run_on_ms = 1000;
+    machine_core_init(&core, &s);
+    uint32_t now = 0;
+    arm_at(&core, &now, 500);
+    feed(&core, &now, 26000, true, true, true, NULL, 500);
+    once(&core, &now, 26000, true, true, false, &START_CMD);
+    once(&core, &now, 26000, true, true, true, NULL);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_DISCHARGING);
+    feed(&core, &now, 100, true, true, true, NULL, 500);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_MOTOR_RUNON);
+    uint32_t entered = now - 10;
+    while (st(&core)->outputs.shredder || st(&core)->outputs.grinder) {
+        once(&core, &now, 100, true, true, true, NULL);
+    }
+    EXPECT_EQ_INT((now - 10) - entered, 1000);
+    EXPECT_EQ_INT(st(&core)->state, MACHINE_MOTOR_RUNON);
+    EXPECT(!st(&core)->outputs.door_open);
+    while (st(&core)->state != MACHINE_BATCH_COMPLETE) {
+        once(&core, &now, 100, true, true, true, NULL);
+    }
+    EXPECT_EQ_INT((now - 10) - entered, 3000);
+}
+
 static void test_state_names(void) {
     EXPECT_EQ_INT(machine_state_name(MACHINE_START_GRINDER)[0], 'S');
     EXPECT_EQ_INT(machine_state_name(MACHINE_FAULT)[0], 'F');
@@ -425,9 +464,10 @@ int main(void) {
     test_not_ready_when_latest_below_target();
     test_overshoot_runs_one_cycle();
     test_shredder_stops_before_grinder();
+    test_door_close_outlasts_run_on();
     test_zero_delay_one_step_per_state();
     test_scale_loss_before_latch_does_not_start();
-    test_scale_loss_after_latch_finishes_and_blocks_rearm();
+    test_scale_loss_during_process_does_not_finish();
     test_weight_stays_high_does_not_start_second_batch();
     test_io_fault_and_ack();
     test_stop_cancels_cycle();

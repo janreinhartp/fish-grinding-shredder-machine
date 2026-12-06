@@ -70,6 +70,8 @@ typedef struct {
     output_image_t outputs;
     bool batch_armed;
     bool scale_warning;
+    bool stopped;         /* set by a red stop; cleared when the machine arms again */
+    bool cycle_complete;  /* set when a cycle finishes; cleared once weight rises to the reset threshold */
     bool stable;
     uint32_t stable_elapsed_ms;
     int32_t latest_g;

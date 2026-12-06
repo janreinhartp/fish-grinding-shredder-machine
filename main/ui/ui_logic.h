@@ -7,64 +7,88 @@
 #include "ui/encoder_decode.h"
 
 typedef enum {
-    UI_SCREEN_MAIN = 0,
+    UI_SCREEN_DASHBOARD = 0,
     UI_SCREEN_MENU,
-    UI_SCREEN_STOP_CONFIRM,
-    UI_SCREEN_SETTINGS,
-    UI_SCREEN_MANUAL_CONFIRM,
+    UI_SCREEN_AUTO,
     UI_SCREEN_MANUAL,
-    UI_SCREEN_DIAGNOSTICS
+    UI_SCREEN_SETTINGS,
+    UI_SCREEN_BATCH,
+    UI_SCREEN_PROCESS,
+    UI_SCREEN_SYSTEM,
+    UI_SCREEN_COUNT
 } ui_screen_t;
 
-/* Settings rows: the twelve fields, then Save, then Back. */
 #define UI_SETTING_COUNT 12
-#define UI_SETTINGS_ROW_SAVE 12
-#define UI_SETTINGS_ROW_BACK 13
-#define UI_SETTINGS_ROW_COUNT 14
+#define UI_STEP_COUNT 5
+
+typedef enum {
+    UI_STEP_FUTURE = 0,
+    UI_STEP_ACTIVE,
+    UI_STEP_DONE
+} ui_step_mark_t;
 
 typedef struct {
     ui_screen_t screen;
-    int row;       /* selected row on the current screen */
-    bool editing;  /* settings: the selected field is armed for rotation */
-    machine_settings_t settings; /* settings screen copy, edited in place */
-    machine_settings_t saved;    /* last saved copy; restored by Back */
-    bool save_requested;         /* set by Save until ui_on_settings_saved */
-    bool manual_shredder;        /* manual screen: commanded levels */
+    int row;
+    bool editing;
+    machine_settings_t settings;
+    machine_settings_t saved;
+    bool save_requested;
+    bool notice_saved;
+    bool manual_shredder;
     bool manual_grinder;
     bool manual_door;
 } ui_model_t;
 
+/* Machine snapshot the screen logic reads. The HMI task fills it. */
 typedef struct {
     machine_state_t state;
+    fault_cause_t fault;
     machine_settings_t settings;
     bool link_ok;
+    bool scale_ok;
+    bool stable;
+    bool armed;
+    bool stopped;
+    bool cycle_complete;
+    bool scale_warning;
+    int32_t grams;
+    int32_t target_g;
+    bool shredder;
+    bool grinder;
+    bool door;
 } ui_view_t;
 
 void ui_init(ui_model_t *ui, const machine_settings_t *settings);
 
-/* Handle one encoder event. Always writes *command; it is CMD_NONE when the
- * event produces no machine command. */
+/* Knob. A short press navigates. A long press does nothing. */
 void ui_on_encoder(ui_model_t *ui, const ui_view_t *view, const enc_event_t *event,
                    operator_event_t *command);
 
-/* Square-button press. Emits CMD_START only while the page is Run. */
+/* KO. Confirms the selected row. Does not start or stop. */
+void ui_on_confirm(ui_model_t *ui, const ui_view_t *view, operator_event_t *command);
+
+/* Green. Start only from the dashboard or Auto. */
 void ui_on_start(ui_model_t *ui, const ui_view_t *view, operator_event_t *command);
 
-/* Settings values change only while idle. */
-bool ui_settings_editable(machine_state_t state);
-/* Manual mode is offered only while idle. */
-bool ui_manual_allowed(machine_state_t state);
+/* Red. Stop during the automatic cycle. Exit manual. Never clears a fault. */
+void ui_on_stop(ui_model_t *ui, const ui_view_t *view, operator_event_t *command);
 
-/* True only on the main screen. */
+bool ui_settings_editable(machine_state_t state);
+bool ui_manual_allowed(machine_state_t state);
 bool ui_start_allowed(const ui_model_t *ui);
 
-/* Result of the HMI task's NVS write requested by Save. */
 void ui_on_settings_saved(ui_model_t *ui, bool ok);
 
-/* "25.00 kg", "-0.15 kg". */
 void ui_format_weight(int32_t grams, char *out, size_t out_len);
-/* "2.0 s". */
 void ui_format_time(uint32_t ms, char *out, size_t out_len);
-
-/* Row label for index 0..13; never NULL. */
 const char *ui_setting_label(int index);
+
+const char *ui_instruction(const ui_view_t *view);
+int ui_progress_pct(const ui_view_t *view);
+const char *ui_step_name(int step);
+ui_step_mark_t ui_step_mark(const ui_view_t *view, int step);
+
+int ui_row_count(const ui_model_t *ui, const ui_view_t *view);
+bool ui_row_enabled(const ui_model_t *ui, const ui_view_t *view, int row);
+void ui_row_text(const ui_model_t *ui, const ui_view_t *view, int row, char *out, size_t out_len);

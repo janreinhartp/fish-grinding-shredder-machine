@@ -23,6 +23,9 @@ static const device_profile_t k_profile = {
         .function = 0x0F,
         .coil = 0,
         .count = 3,
+        .input_function = 0x03,
+        .input_reg = 0x0081,
+        .input_count = 2,
     },
     .panel = {
         .width = 320,

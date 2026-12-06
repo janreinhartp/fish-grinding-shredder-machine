@@ -63,6 +63,35 @@ static void poll_scale(const modbus_link_t *link, const profile_scale_t *cfg) {
     status_bus_set_scale(&snapshot);
 }
 
+static void publish_link(bool link_ok, modbus_status_t status) {
+    io_snapshot_t io = status_bus_get_io();
+    io.link_ok = link_ok;
+    io.attempted = true;
+    io.status = status;
+    status_bus_set_io(&io);
+}
+
+static void poll_inputs(const modbus_link_t *link, const profile_io_t *cfg) {
+    if (cfg->input_count != 2) {
+        return;
+    }
+    uint16_t regs[2] = {0, 0};
+    modbus_status_t status =
+        modbus_read_registers(link, cfg->slave, cfg->input_function, cfg->input_reg, cfg->input_count, regs);
+    if (status != MODBUS_OK) {
+        ESP_LOGW(TAG, "input read failed (modbus status %d)", (int)status);
+        return;
+    }
+    io_snapshot_t io = status_bus_get_io();
+    io.green_on = regs[0] == 0x0001;
+    io.red_on = regs[1] == 0x0001;
+    io.input_seq++;
+    if (io.input_seq == 0) {
+        io.input_seq = 1;
+    }
+    status_bus_set_io(&io);
+}
+
 static modbus_status_t write_outputs(const modbus_link_t *link, const profile_io_t *cfg, uint8_t byte) {
     if (cfg->function == 0x0F) {
         return modbus_write_coils(link, cfg->slave, cfg->coil, cfg->count, byte);
@@ -93,6 +122,7 @@ void modbus_task(void *arg) {
 
     for (;;) {
         poll_scale(link, &profile->scale);
+        poll_inputs(link, &profile->io);
 
         machine_status_t machine = status_bus_get_machine();
         uint8_t wanted = coil_byte(&machine.outputs);
@@ -100,8 +130,7 @@ void modbus_task(void *arg) {
         bool refresh_due = (now - last_write_ms) >= profile->timing.refresh_ms;
         if (!image_known || wanted != last_byte || refresh_due) {
             modbus_status_t status = write_outputs(link, &profile->io, wanted);
-            io_snapshot_t io = {.link_ok = (status == MODBUS_OK), .attempted = true, .status = status};
-            status_bus_set_io(&io);
+            publish_link(status == MODBUS_OK, status);
             if (status == MODBUS_OK) {
                 image_known = true;
                 last_byte = wanted;

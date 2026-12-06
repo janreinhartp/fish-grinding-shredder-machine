@@ -80,6 +80,9 @@ static void test_profile(void) {
     EXPECT_EQ_INT(p->io.function, 0x0F);
     EXPECT_EQ_INT(p->io.coil, 0);
     EXPECT_EQ_INT(p->io.count, 3);
+    EXPECT_EQ_INT(p->io.input_function, 0x03);
+    EXPECT_EQ_INT(p->io.input_reg, 0x0081);
+    EXPECT_EQ_INT(p->io.input_count, 2);
 
     EXPECT_EQ_INT(p->panel.width, 320);
     EXPECT_EQ_INT(p->panel.height, 240);

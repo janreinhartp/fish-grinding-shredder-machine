@@ -1,6 +1,8 @@
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
+#include "device/profile.h"
 #include "esp_log.h"
 #include "lvgl.h"
 #include "esp_timer.h"
@@ -11,6 +13,7 @@
 #include "settings/settings_store.h"
 #include "status/status_bus.h"
 #include "ui/encoder_decode.h"
+#include "ui/panel_buttons.h"
 #include "ui/start_button.h"
 #include "ui/ui_logic.h"
 
@@ -24,20 +27,45 @@ static uint32_t now_ms(void) {
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
-static void handle_event(ui_model_t *ui, const enc_event_t *event) {
-    ui_view_t view = {
-        .state = status_bus_get_machine().state,
-        .link_ok = status_bus_get_io().link_ok,
-        .settings = status_bus_get_settings(),
-    };
-    if (event->type == ENC_SHORT || event->type == ENC_LONG) {
-        ESP_LOGI(TAG, "encoder %s", event->type == ENC_SHORT ? "short press" : "long press");
+static ui_view_t current_view(uint32_t now) {
+    machine_status_t machine = status_bus_get_machine();
+    scale_snapshot_t scale = status_bus_get_scale();
+    io_snapshot_t io = status_bus_get_io();
+    const device_profile_t *profile = device_profile();
+    ui_view_t view;
+    memset(&view, 0, sizeof view);
+    view.state = machine.state;
+    view.fault = machine.fault;
+    view.settings = status_bus_get_settings();
+    view.target_g = view.settings.target_g;
+    view.link_ok = io.link_ok;
+    view.scale_ok = scale.have_sample && scale.last_ok && (now - scale.sample_ms) <= profile->timing.stale_ms;
+    view.stable = machine.stable;
+    view.armed = machine.batch_armed;
+    view.stopped = machine.stopped;
+    view.cycle_complete = machine.cycle_complete;
+    view.scale_warning = machine.scale_warning;
+    view.grams = view.scale_ok ? scale.grams : machine.latest_g;
+    view.shredder = machine.outputs.shredder;
+    view.grinder = machine.outputs.grinder;
+    view.door = machine.outputs.door_open;
+    return view;
+}
+
+static void send_command(const operator_event_t *command) {
+    if (command->type != CMD_NONE && !status_bus_send_command(command)) {
+        ESP_LOGW(TAG, "operator command %d dropped; queue full", (int)command->type);
+    }
+}
+
+static void handle_event(ui_model_t *ui, const enc_event_t *event, uint32_t now) {
+    ui_view_t view = current_view(now);
+    if (event->type == ENC_SHORT) {
+        ESP_LOGI(TAG, "encoder short press");
     }
     operator_event_t command = {.type = CMD_NONE, .level = false};
     ui_on_encoder(ui, &view, event, &command);
-    if (command.type != CMD_NONE && !status_bus_send_command(&command)) {
-        ESP_LOGW(TAG, "operator command %d dropped; queue full", (int)command.type);
-    }
+    send_command(&command);
 }
 
 /* Feed one sample and drain every event it yields. Time never runs backwards. */
@@ -49,7 +77,7 @@ static void feed(encoder_decode_t *dec, ui_model_t *ui, uint32_t *last_ms, uint3
     *last_ms = t;
     enc_event_t event;
     while (encoder_decode_step(dec, t, a, b, sw, &event)) {
-        handle_event(ui, &event);
+        handle_event(ui, &event, t);
     }
 }
 
@@ -78,8 +106,10 @@ void hmi_task(void *arg) {
 
     encoder_decode_t decoder;
     encoder_decode_init(&decoder);
-    start_button_t start;
-    start_button_init(&start);
+    start_button_t ok_button;
+    start_button_init(&ok_button);
+    panel_buttons_t panel;
+    panel_buttons_init(&panel);
     uint32_t last_ms = now_ms();
 
     ui_view_init();
@@ -97,17 +127,24 @@ void hmi_task(void *arg) {
         uint32_t now = now_ms();
         feed(&decoder, &ui, &last_ms, now, latest.a, latest.b, latest.sw);
 
-        if (start_button_step(&start, now, encoder_hw_start_level())) {
-            ui_view_t view = {
-                .state = status_bus_get_machine().state,
-                .link_ok = status_bus_get_io().link_ok,
-                .settings = status_bus_get_settings(),
-            };
+        if (start_button_step(&ok_button, now, encoder_hw_start_level())) {
+            ui_view_t view = current_view(now);
             operator_event_t command = {.type = CMD_NONE, .level = false};
-            ui_on_start(&ui, &view, &command);
-            if (command.type != CMD_NONE && !status_bus_send_command(&command)) {
-                ESP_LOGW(TAG, "operator command %d dropped; queue full", (int)command.type);
+            ui_on_confirm(&ui, &view, &command);
+            send_command(&command);
+        }
+
+        io_snapshot_t buttons = status_bus_get_io();
+        panel_press_t press = panel_buttons_step(&panel, buttons.input_seq, buttons.green_on, buttons.red_on);
+        if (press.red || press.green) {
+            ui_view_t view = current_view(now);
+            operator_event_t command = {.type = CMD_NONE, .level = false};
+            if (press.red) {
+                ui_on_stop(&ui, &view, &command);
+            } else {
+                ui_on_start(&ui, &view, &command);
             }
+            send_command(&command);
         }
 
         service_save(&ui);

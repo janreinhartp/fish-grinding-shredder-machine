@@ -18,6 +18,7 @@ idf_component_register(
         "settings/settings_store.c"
         "status/status_bus.c"
         "ui/encoder_decode.c"
+        "ui/panel_buttons.c"
         "ui/start_button.c"
         "ui/ui_logic.c"
     INCLUDE_DIRS "."
