@@ -14,6 +14,7 @@ idf_component_register(
         "machine/machine_settings.c"
         "modbus/modbus_master.c"
         "modbus/modbus_task.c"
+        "probe/bus_probe.c"
         "settings/settings_codec.c"
         "settings/settings_store.c"
         "status/status_bus.c"

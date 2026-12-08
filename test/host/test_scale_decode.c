@@ -75,10 +75,10 @@ static void test_profile(void) {
         return;
     }
     EXPECT_EQ_INT(p->uart.baud, 9600);
-    EXPECT_EQ_INT(p->uart.tx_pin, 17);
-    EXPECT_EQ_INT(p->uart.rx_pin, 18);
-    EXPECT_EQ_INT(p->uart.de_pin, 16);
-    EXPECT(!p->uart.use_de);
+    EXPECT_EQ_INT(p->uart.tx_pin, 15);
+    EXPECT_EQ_INT(p->uart.rx_pin, 16);
+    EXPECT_EQ_INT(p->uart.de_pin, 17);
+    EXPECT(p->uart.use_de);
     EXPECT_EQ_INT(p->uart.parity, PROFILE_PARITY_NONE);
     EXPECT_EQ_INT(p->uart.port, 1);
 

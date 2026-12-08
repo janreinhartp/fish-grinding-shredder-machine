@@ -4,10 +4,10 @@
 static const device_profile_t k_profile = {
     .uart = {
         .port = 1,
-        .tx_pin = 17,
-        .rx_pin = 18,
-        .de_pin = 16,
-        .use_de = false,
+        .tx_pin = 15,
+        .rx_pin = 16,
+        .de_pin = 17,
+        .use_de = true,
         .baud = 9600,
         .parity = PROFILE_PARITY_NONE,
     },

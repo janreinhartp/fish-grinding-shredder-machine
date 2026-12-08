@@ -11,6 +11,10 @@
 #include "nvs_flash.h"
 #include "settings/settings_store.h"
 #include "status/status_bus.h"
+#include "sdkconfig.h"
+#if CONFIG_BUS_PROBE
+#include "probe/bus_probe.h"
+#endif
 
 static const char *TAG = "main";
 
@@ -23,7 +27,9 @@ static const char *TAG = "main";
 #define CONTROL_CPU 1
 
 void hmi_task(void *arg);
+#if !CONFIG_BUS_PROBE
 void modbus_task(void *arg);
+#endif
 void control_task(void *arg);
 
 void app_main(void) {
@@ -53,8 +59,13 @@ void app_main(void) {
 
     if (xTaskCreatePinnedToCore(hmi_task, "hmi", HMI_TASK_STACK_BYTES, NULL, HMI_TASK_PRIORITY, NULL,
                                 HMI_CPU) != pdPASS ||
+#if CONFIG_BUS_PROBE
+        xTaskCreatePinnedToCore(bus_probe_task, "probe", TASK_STACK_BYTES, NULL, MODBUS_TASK_PRIORITY, NULL,
+                                CONTROL_CPU) != pdPASS ||
+#else
         xTaskCreatePinnedToCore(modbus_task, "modbus", TASK_STACK_BYTES, NULL, MODBUS_TASK_PRIORITY, NULL,
                                 CONTROL_CPU) != pdPASS ||
+#endif
         xTaskCreatePinnedToCore(control_task, "control", TASK_STACK_BYTES, NULL, CONTROL_TASK_PRIORITY, NULL,
                                 CONTROL_CPU) != pdPASS) {
         ESP_LOGE(TAG, "task creation failed");

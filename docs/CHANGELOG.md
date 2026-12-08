@@ -2,6 +2,8 @@
 
 | Date | Change |
 |---|---|
+| 2026-12-08 | HW-097 (MAX485) converter replaces the XY-S485 plan. DE and RE bridged on the board and driven from GPIO 17 (`de_pin = 17`, `use_de = true`, half-duplex). UART stays on GPIO 15 (TX) and GPIO 16 (RX), moved from 17/18. Level shifter on RO and TXD lines; the HW-097 runs at 5 V. |
+| 2026-12-08 | Read-only bus probe build (`CONFIG_BUS_PROBE`, default off). Replaces the Modbus task while on. Sends only function `0x03` frames to the scale (slave 1) and N4D8B08 (slave 2) and logs raw RX bytes with CRC results. Bench result: both answer with valid CRCs; N4D8B08 `0x00FD` reads `0x0001` (self-locking), which must be corrected to `0x0000` before any relay is wired. |
 | 2026-12-06 | Scale decode follows the QLST manual: low word in register 0 (`SCALE_DECODE_S32_LE_GRAMS`). The manual reply `{0x04D2, 0x0000}` decodes as 1234 g. Word order stays unverified until a known-weight bench check. |
 | 2026-12-06 | Maximum discharge time. If the bin is not empty before the latched `discharge_ms` (default 10 s), the machine faults with `FAULT_DISCHARGE_TIMEOUT` and all outputs off. Process fault only: the hardwired emergency stop and motor overloads are unchanged. The panel shows the field as Max discharge and names the cause Discharge timeout or I/O link. |
 | 2026-12-06 | Max discharge minimum is 1000 ms. A stored record below that fails validation and the defaults load. While faulted with a healthy link, the instruction band says Open the menu to clear again. The state line still names the cause. |

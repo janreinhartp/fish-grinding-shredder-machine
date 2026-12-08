@@ -1,0 +1,12 @@
+menu "Fish shredder"
+
+    config BUS_PROBE
+        bool "Read-only RS485 bus probe"
+        default n
+        help
+            Replace the Modbus task with a read-only probe. Every 2 seconds
+            it sends two function 0x03 frames (scale slave 1, N4D8B08 slave 2)
+            and logs the bytes that come back. It never writes a coil or
+            register. Leave this off for the normal firmware.
+
+endmenu

@@ -62,7 +62,7 @@ Initial profile:
 
 | Bus | Value |
 |---|---|
-| UART | UART 1, TX GPIO 17, RX GPIO 18, 9600 8N1. No direction pin. GPIO 16 stays open. |
+| UART | UART 1, TX GPIO 15, RX GPIO 16, 9600 8N1, RS485 half-duplex. Direction pin DE on GPIO 17 (`use_de` true). |
 | Scale | Slave 1, function `0x03`, register 0, count 2, signed 32-bit, low word first (QLST manual), unverified on the bench |
 | Outputs | Slave 2, function `0x0F`, coil 0, count 3. Bit 0 shredder, bit 1 grinder, bit 2 door open |
 | Inputs | Same slave, function `0x03`, registers `0x0081` and `0x0082`. Input 1 green, input 2 red. `0x0001` is pressed. The module's input-to-output relationship must be unrelated. |

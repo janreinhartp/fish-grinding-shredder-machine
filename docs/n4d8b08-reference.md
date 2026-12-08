@@ -41,3 +41,17 @@ Run these with the contactor and motor disconnected, and with one master on the 
 4. Read `0x00FD` after power-up. Record the value.
 
 Record the results in the commissioning notes, marked as measured.
+
+## Bench results
+
+Measured 2026-12-08 with the read-only probe build (`CONFIG_BUS_PROBE=y`) on COM10, through the HW-097 converter.
+
+| Frame | Reply | CRC | Result |
+|---|---|---|---|
+| Scale, slave 1: `01 03 00 00 00 02 C4 0B` | `01 03 04 00 04 00 00 BB F2` | valid | OK, low word 4 g |
+| N4D8B08, slave 2: `02 03 00 FD 00 01 15 C9` | `02 03 02 00 01 3D 84` | valid | `0x00FD` = `0x0001`, self-locking |
+
+- The module answers, so the I/O timeout in the normal build is not a wiring fault on the bus.
+- `0x00FD` is `0x0001` (self-locking). The firmware should fault on this value and block Start. Correct it by hand before any relay is wired: write `02 06 00 FD 00 00 18 09`, then read back with `02 03 00 FD 00 01 15 C9` and expect `02 03 02 00 00 FC 44`. Power-cycle the module and read again. This write has not been done yet and needs owner approval.
+- The probe build replaces the Modbus task while it runs. It never writes a coil or register. Reflash the normal build to restore the controller.
+- Output relays were not tested. Outputs remain unverified.

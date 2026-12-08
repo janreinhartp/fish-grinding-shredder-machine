@@ -65,37 +65,49 @@ The profile swaps X and Y and mirrors X, so the picture is upright with the enco
 
 ## 2. RS485 module to ESP32-S3
 
-The module is the XY-S485 with a four-pin plug marked, in order:
+The converter is the HW-097 MAX485 RS485 module. Its TTL-side header is marked, in order (verify each pin by continuity before wiring; this label set comes from the earlier XY-S485 and is not yet confirmed for the HW-097):
 
 ```text
 GND  RXD  TXD  VCC
 ```
 
-There is no DE pin. The module turns its driver on by itself when data arrives on `RXD`. Leave ESP32 GPIO 16 unconnected. `use_de` is false, so the UART stays in normal mode and does not drive a direction pin.
+The HW-097 has a MAX485 transceiver with DE and RE brought to the header. On the bench, solder DE and RE together so one pin controls direction: high transmits, low receives. The firmware drives that pin from GPIO 17 (`de_pin = 17`, `use_de = true`), and the UART runs in RS485 half-duplex mode. GPIO 16 is the UART receive pin.
 
 The silk names are from the module. `TXD` is the module's output, and `RXD` is the module's input, so the pair crosses:
 
 | Module silk | ESP32-S3 | Direction |
 |---|---|---|
 | GND | GND | Common |
-| RXD | GPIO 17 | ESP32 transmits into the module |
-| TXD | GPIO 18 | Module sends received bus data into the ESP32 |
-| VCC | 3.3 V | Module supply |
+| RXD | GPIO 15 | ESP32 transmits into the module |
+| TXD | GPIO 16 | Module sends received bus data into the ESP32 |
+| DE and RE (bridged) | GPIO 17 | Direction: high = transmit, low = receive |
+| VCC | 5 V | HW-097 supply, from a 5 V source (not an ESP32 3.3 V pin). Level shifter on RO and TXD lines. |
 
 Follow the letters under the white plug, not the wire colors. The two screws on the black terminal are the bus pins A and B. UART 1 stays at 9600 baud, 8 data bits, no parity, 1 stop bit.
 
-Power `VCC` from the ESP32 3.3 V pin. `TXD` drives GPIO 18, so that pin has to stay at 3.3 V. The board is marked 120 Ω beside the screw terminal. If that resistor is already fitted, this end of the cable is already terminated. Do not add a second resistor there.
+The HW-097 is a 5 V module (bench reading). Its `TXD` output swings to 5 V, so a bidirectional 4-channel level shifter sits between the ESP32 and the HW-097:
+
+| Shifter side | Connect | Signal |
+|---|---|---|
+| LV reference | ESP32 3.3 V | Low-voltage side |
+| HV reference | 5 V step-down output | High-voltage side |
+| LV channel 1 | GPIO 16 (UART RX) | RO from HW-097 (HV side) |
+| LV channel 2 | GPIO 15 (UART TX) | DI to HW-097 (HV side) |
+| LV channel 3 | GPIO 17 (DE/RE) | DE and RE bridged to HW-097 (HV side) |
+| LV channel 4 | Unused | Leave per the shifter's datasheet; not yet verified for this board |
+
+Common GND between the ESP32, the shifter, the 5 V supply, and the HW-097. The ESP32 `RXD`, `DE`, and `RE` inputs are driven from 3.3 V GPIOs; confirm the MAX485 input thresholds at 5 V before relying on them. Check the bus termination on the board before adding a resistor; the HW-097 termination is not yet verified.
 
 ## 3. RS485 bus
 
 The ESP32 is the only master. The scale and the N4D8B08 are slaves. Wire them as one daisy chain, not a star. Slave addresses, the QLST calibration, and the N4D8B08 input-to-output setting are in [rs485-device-setup.md](rs485-device-setup.md).
 
 ```text
-ESP32-S3 GPIO 17 TX ---- XY-S485 RXD
-ESP32-S3 GPIO 18 RX ---- XY-S485 TXD
+ESP32-S3 GPIO 15 TX ---- XY-S485 RXD
+ESP32-S3 GPIO 16 RX ---- XY-S485 TXD
 ESP32-S3 GND ---------- XY-S485 GND
 ESP32-S3 3.3 V -------- XY-S485 VCC
-GPIO 16 is left open
+ESP32-S3 GPIO 17 ------- HW-097 DE and RE (bridged)
 
 XY-S485 A ---- twisted pair ---- scale A ---- twisted pair ---- N4D8B08 A
 XY-S485 B ---- twisted pair ---- scale B ---- twisted pair ---- N4D8B08 B
@@ -115,7 +127,7 @@ Bus rules:
 
 - Use one twisted pair for A and B.
 - Connect A to A and B to B on every device.
-- The XY-S485 already has the near-end 120 Ω resistor if the part beside the screw terminal is fitted. Put the other 120 Ω only at the far end of the cable. Omit that far resistor on a short bench lead.
+- Check the converter's own termination before adding a 120 Ω resistor. Put a second 120 Ω only at the far end of a long cable. Omit it on a short bench lead.
 - Do not branch the pair into a star.
 - Keep the pair away from the 220 V motor cables.
 - Give the slaves the same baud, parity, and stop bits as the ESP32: 9600, 8 data bits, no parity, 1 stop bit. Those values are in `main/device/profile.c`. A different scale map or baud rate is changed there and rebuilt, not on the TFT.
@@ -128,4 +140,4 @@ The System screen shows the scale link, the I/O link, both slave IDs, the baud r
 
 Motor power, the contactor coils, and the emergency stop are not wired to the ESP32. The N4D8B08 outputs switch the contactor and door-controller inputs through the interface the module requires. They do not switch 220 V directly.
 
-The door command has no position feedback into the ESP32. GPIO 16 is unused with this XY-S485, because the module has no direction pin.
+The door command has no position feedback into the ESP32. GPIO 16 is the UART receive pin, and GPIO 17 drives the converter's direction pin (DE and RE bridged).
