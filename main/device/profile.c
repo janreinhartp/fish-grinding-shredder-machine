@@ -20,8 +20,8 @@ static const device_profile_t k_profile = {
     },
     .io = {
         .slave = 2,
-        .function = 0x0F,
-        .coil = 0,
+        .function = 0x06, /* one register write per channel; address is 0x0001 + bit */
+        .coil = 0,        /* unused by the 0x06 path */
         .count = 3,
         .input_function = 0x03,
         .input_reg = 0x0081,

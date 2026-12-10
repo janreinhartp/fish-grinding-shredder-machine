@@ -13,6 +13,8 @@ idf_component_register(
         "machine/machine_core.c"
         "machine/machine_settings.c"
         "modbus/modbus_master.c"
+        "modbus/output_write.c"
+        "modbus/boot_link.c"
         "modbus/modbus_task.c"
         "probe/bus_probe.c"
         "settings/settings_codec.c"

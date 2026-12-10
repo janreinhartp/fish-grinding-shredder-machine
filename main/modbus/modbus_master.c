@@ -84,7 +84,7 @@ modbus_status_t modbus_read_registers(const modbus_link_t *link, uint8_t slave, 
     return MODBUS_OK;
 }
 
-/* Write functions 0x0F and 0x05 echo slave, function, address and a 16-bit
+/* Write functions 0x06 and 0x05 echo slave, function, address and a 16-bit
  * field in an 8-byte reply. */
 static modbus_status_t expect_echo(const modbus_link_t *link, const uint8_t *tx, size_t tx_len) {
     uint8_t rx[MODBUS_RX_MAX];
@@ -103,14 +103,14 @@ static modbus_status_t expect_echo(const modbus_link_t *link, const uint8_t *tx,
     return MODBUS_OK;
 }
 
-modbus_status_t modbus_write_coils(const modbus_link_t *link, uint8_t slave, uint16_t address,
-                                   uint16_t count, uint8_t coil_byte) {
-    if (!link_valid(link) || count == 0 || count > 8) {
+modbus_status_t modbus_write_register(const modbus_link_t *link, uint8_t slave, uint16_t address,
+                                      uint16_t value) {
+    if (!link_valid(link)) {
         return MODBUS_ERR_ARGUMENT;
     }
-    uint8_t tx[10] = {slave, 0x0F, (uint8_t)(address >> 8), (uint8_t)address,
-                      (uint8_t)(count >> 8), (uint8_t)count, 0x01, coil_byte};
-    put_crc(tx, 8);
+    uint8_t tx[8] = {slave, 0x06, (uint8_t)(address >> 8), (uint8_t)address,
+                     (uint8_t)(value >> 8), (uint8_t)value};
+    put_crc(tx, 6);
     return expect_echo(link, tx, sizeof tx);
 }
 

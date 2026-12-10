@@ -24,7 +24,7 @@ typedef struct {
 
 modbus_status_t modbus_read_registers(const modbus_link_t *link, uint8_t slave, uint8_t function,
                                       uint16_t address, uint16_t count, uint16_t *regs);
-modbus_status_t modbus_write_coils(const modbus_link_t *link, uint8_t slave, uint16_t address,
-                                   uint16_t count, uint8_t coil_byte);
+modbus_status_t modbus_write_register(const modbus_link_t *link, uint8_t slave, uint16_t address,
+                                      uint16_t value);
 modbus_status_t modbus_write_single_coil(const modbus_link_t *link, uint8_t slave, uint16_t address,
                                          bool on);

@@ -89,7 +89,7 @@ static void test_profile(void) {
     EXPECT_EQ_INT(p->scale.decode, SCALE_DECODE_S32_LE_GRAMS);
 
     EXPECT_EQ_INT(p->io.slave, 2);
-    EXPECT_EQ_INT(p->io.function, 0x0F);
+    EXPECT_EQ_INT(p->io.function, 0x06);
     EXPECT_EQ_INT(p->io.coil, 0);
     EXPECT_EQ_INT(p->io.count, 3);
     EXPECT_EQ_INT(p->io.input_function, 0x03);

@@ -8,7 +8,7 @@
 typedef struct {
     bool link_ok;
     bool attempted;
-    modbus_status_t status; /* last coil-write result; meaningful once attempted */
+    modbus_status_t status; /* last output-write result; meaningful once attempted */
     bool green_on;          /* N4D8B08 input 1, register 0x0081, 0x0001 means pressed */
     bool red_on;            /* N4D8B08 input 2, register 0x0082 */
     uint32_t input_seq;     /* increments on a successful input read; 0 means none yet */

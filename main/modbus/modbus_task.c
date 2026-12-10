@@ -8,7 +8,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "modbus/boot_link.h"
 #include "modbus/modbus_master.h"
+#include "modbus/output_write.h"
 #include "status/status_bus.h"
 
 static const char *TAG = "modbus";
@@ -71,31 +73,40 @@ static void publish_link(bool link_ok, modbus_status_t status) {
     status_bus_set_io(&io);
 }
 
-/* Read 0x00FD only. Never write 0x00FD or 0x00FE: 0x00FD selects whether a button
- * drives a relay by itself, and 0x00FE sets the baud (5 is a factory reset back to
- * self-locking). The operator sets 0x00FD to 0x0000 by hand.
- * A failed read is a link failure, not a wrong value. Returns true when the read succeeded.
+/* 0x00FD selects whether a button drives a relay by itself. Boot and link recovery
+ * write 0x0000, then read it back. 0x00FE is the baud register and is never written
+ * (value 5 is a factory reset back to self-locking). A failed read is a link failure,
+ * not a wrong value.
  */
-static bool read_relation(const modbus_link_t *link, const profile_io_t *cfg, modbus_status_t *out_status) {
-    uint16_t value = 0;
-    modbus_status_t status = MODBUS_ERR_ARGUMENT;
-    if (cfg->relation_count == 1) {
-        status = modbus_read_registers(link, cfg->slave, cfg->relation_function, cfg->relation_reg,
-                                       cfg->relation_count, &value);
-    }
-    if (out_status != NULL) {
-        *out_status = status;
-    }
+static void publish_relation(const profile_io_t *cfg, bool read_ok, uint16_t value) {
     io_snapshot_t io = status_bus_get_io();
-    bool read_ok = status == MODBUS_OK;
     io.relation = io_relation_classify(read_ok, value, cfg->relation_required);
     if (read_ok) {
         io.relation_value = value;
-    } else {
-        ESP_LOGW(TAG, "relationship read failed (modbus status %d)", (int)status);
     }
     status_bus_set_io(&io);
-    return read_ok;
+}
+
+static void log_boot(const boot_link_result_t *boot, bool recovery) {
+    if (boot->outcome == BOOT_LINK_WRITE_FAIL && boot->step == BOOT_STEP_CLOSE_ALL) {
+        ESP_LOGW(TAG, "close-all failed (modbus status %d)", (int)boot->status);
+        return;
+    }
+    if (!recovery) {
+        ESP_LOGI(TAG, "close-all ok");
+    }
+    if (boot->outcome == BOOT_LINK_WRITE_FAIL && boot->step == BOOT_STEP_UNLINK) {
+        ESP_LOGW(TAG, "unlink failed (modbus status %d)", (int)boot->status);
+        return;
+    }
+    ESP_LOGI(TAG, "unlink ok");
+    if (boot->outcome == BOOT_LINK_READ_FAIL) {
+        ESP_LOGW(TAG, "relationship read failed (modbus status %d)", (int)boot->status);
+    } else if (boot->outcome == BOOT_LINK_RELATION_WRONG) {
+        ESP_LOGW(TAG, "relationship read-back 0x%04x", (unsigned)boot->value);
+    } else {
+        ESP_LOGI(TAG, "relationship read-back 0x%04x", (unsigned)boot->value);
+    }
 }
 
 static void poll_inputs(const modbus_link_t *link, const profile_io_t *cfg) {
@@ -120,19 +131,7 @@ static void poll_inputs(const modbus_link_t *link, const profile_io_t *cfg) {
 }
 
 static modbus_status_t write_outputs(const modbus_link_t *link, const profile_io_t *cfg, uint8_t byte) {
-    if (cfg->function == 0x0F) {
-        return modbus_write_coils(link, cfg->slave, cfg->coil, cfg->count, byte);
-    }
-
-    modbus_status_t first_failure = MODBUS_OK;
-    for (uint16_t i = 0; i < cfg->count && i < 8; i++) {
-        bool on = (byte >> i) & 0x01;
-        modbus_status_t status = modbus_write_single_coil(link, cfg->slave, (uint16_t)(cfg->coil + i), on);
-        if (status != MODBUS_OK && first_failure == MODBUS_OK) {
-            first_failure = status;
-        }
-    }
-    return first_failure;
+    return output_write_image(link, cfg->slave, byte, cfg->count);
 }
 
 void modbus_task(void *arg) {
@@ -140,11 +139,11 @@ void modbus_task(void *arg) {
     const device_profile_t *profile = device_profile();
     const modbus_link_t *link = board_modbus_link();
 
-    bool image_known = false; /* true once the slave has accepted last_byte */
-    uint8_t last_byte = 0;
+    output_confirm_t image = {0}; /* known only after the slave accepts image.byte */
     uint32_t last_write_ms = 0;
-    bool need_relation_read = true; /* once after boot, before inputs are trusted */
-    bool link_was_ok = false;      /* local; the snapshot starts true before any write */
+    bool boot_done = false;    /* close-all has completed once; later losses only unlink */
+    bool inputs_trusted = false;
+    bool link_was_ok = false; /* local; the snapshot starts true before any write */
 
     TickType_t wake = xTaskGetTickCount();
     const TickType_t period = pdMS_TO_TICKS(profile->timing.poll_ms);
@@ -152,50 +151,57 @@ void modbus_task(void *arg) {
     for (;;) {
         poll_scale(link, &profile->scale);
 
-        if (need_relation_read) {
-            modbus_status_t relation_status = MODBUS_OK;
-            if (read_relation(link, &profile->io, &relation_status)) {
-                need_relation_read = false;
+        const profile_io_t *io_cfg = &profile->io;
+        bool drive_outputs = link_was_ok;
+        if (!link_was_ok) {
+            /* Close-all, then unlink, then read-back, before any channel is driven.
+             * After the first completed boot, a later link loss only unlinks and reads back. */
+            boot_link_result_t boot = boot_done ? boot_link_recover(link, io_cfg->slave, io_cfg->relation_reg,
+                                                                    io_cfg->relation_function, io_cfg->relation_required)
+                                                : boot_link_prepare(link, io_cfg->slave, io_cfg->relation_reg,
+                                                                    io_cfg->relation_function, io_cfg->relation_required);
+            log_boot(&boot, boot_done);
+            bool read_ok = boot.outcome == BOOT_LINK_PASS || boot.outcome == BOOT_LINK_RELATION_WRONG;
+            publish_relation(io_cfg, read_ok, boot.value);
+            output_confirm_apply(&image, image.byte, false);
+            if (boot_link_allows_outputs(&boot)) {
+                boot_done = true;
+                inputs_trusted = true;
+                drive_outputs = true;
+            } else if (boot.outcome == BOOT_LINK_RELATION_WRONG) {
+                /* Link answered. The relationship fault runs, and no channel is written. */
+                boot_done = true;
+                inputs_trusted = false;
+                publish_link(true, boot.status);
+                drive_outputs = false;
             } else {
-                publish_link(false, relation_status);
+                publish_link(false, boot.status);
+                inputs_trusted = false;
+                drive_outputs = false;
             }
         }
 
-        machine_status_t machine = status_bus_get_machine();
-        uint8_t wanted = coil_byte(&machine.outputs);
-        uint32_t now = now_ms();
-        bool refresh_due = (now - last_write_ms) >= profile->timing.refresh_ms;
-        if (!image_known || wanted != last_byte || refresh_due) {
-            modbus_status_t status = write_outputs(link, &profile->io, wanted);
-            bool write_ok = status == MODBUS_OK;
-            bool ok = write_ok;
-            /* Lost to OK, including the first accepted write: re-read before inputs. */
-            if (write_ok && !link_was_ok) {
-                modbus_status_t relation_status = MODBUS_OK;
-                if (read_relation(link, &profile->io, &relation_status)) {
-                    need_relation_read = false;
+        if (drive_outputs) {
+            machine_status_t machine = status_bus_get_machine();
+            uint8_t wanted = coil_byte(&machine.outputs);
+            uint32_t now = now_ms();
+            bool refresh_due = (now - last_write_ms) >= profile->timing.refresh_ms;
+            if (!image.known || wanted != image.byte || refresh_due) {
+                modbus_status_t status = write_outputs(link, io_cfg, wanted);
+                bool write_ok = output_write_accepted(status);
+                publish_link(write_ok, status);
+                link_was_ok = write_ok;
+                output_confirm_apply(&image, wanted, write_ok);
+                if (write_ok) {
+                    last_write_ms = now;
                 } else {
-                    ok = false;
-                    status = relation_status;
-                    need_relation_read = true;
-                }
-            }
-            publish_link(ok, status);
-            link_was_ok = ok;
-            if (ok) {
-                image_known = true;
-                last_byte = wanted;
-                last_write_ms = now;
-            } else {
-                image_known = false; /* retry on the next poll */
-                if (!write_ok) {
-                    ESP_LOGW(TAG, "coil write failed (modbus status %d)", (int)status);
+                    ESP_LOGW(TAG, "output write failed (modbus status %d)", (int)status);
                 }
             }
         }
 
-        if (!need_relation_read) {
-            poll_inputs(link, &profile->io);
+        if (inputs_trusted) {
+            poll_inputs(link, io_cfg);
         }
 
         vTaskDelayUntil(&wake, period > 0 ? period : 1);

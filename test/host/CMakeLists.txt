@@ -11,6 +11,8 @@ add_library(firmware_host STATIC
     ${ROOT}/main/machine/machine_core.c
     ${ROOT}/main/settings/settings_codec.c
     ${ROOT}/main/modbus/modbus_master.c
+    ${ROOT}/main/modbus/output_write.c
+    ${ROOT}/main/modbus/boot_link.c
     ${ROOT}/main/device/scale_decode.c
     ${ROOT}/main/device/profile.c
     ${ROOT}/main/ui/encoder_decode.c

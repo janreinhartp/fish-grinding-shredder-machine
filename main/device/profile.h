@@ -30,13 +30,13 @@ typedef struct {
 
 typedef struct {
     uint8_t slave;
-    uint8_t function;
-    uint16_t coil;
-    uint16_t count;
+    uint8_t function; /* 0x06: one register write per channel */
+    uint16_t coil;    /* unused; channel registers are 0x0001 + bit */
+    uint16_t count;   /* number of channels written */
     uint8_t input_function; /* read of the green and red inputs; not a coil write */
     uint16_t input_reg;
     uint16_t input_count;
-    uint8_t relation_function; /* 0x03 read of 0x00FD; this firmware never writes it */
+    uint8_t relation_function; /* 0x03 read-back of 0x00FD after the boot unlink write */
     uint16_t relation_reg;
     uint16_t relation_count;
     uint16_t relation_required; /* 0x0000 unrelated */
