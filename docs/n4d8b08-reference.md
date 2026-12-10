@@ -8,27 +8,27 @@ Machine-specific notes for the N4D8B08 I/O module. The manufacturer's facts are 
 |---|---|---|
 | Slave ID | 2 (DIP A1 on, others off) | `main/device/profile.c`, `.io.slave` |
 | Outputs | Shredder = bit 0, grinder = bit 1, door open = bit 2 | `main/modbus/modbus_task.c` |
-| Output write | Function `0x0F`, coil 0, count 3. Rewritten about every 500 ms and on every change. | `profile.c`, `modbus_task.c` |
+| Output write | Function `0x06` on registers `0x0001` (shredder), `0x0002` (grinder), and `0x0003` (door). Data `0x0100` open, `0x0200` close. Three attempts per channel. Rewritten about every 500 ms and on every change. Function `0x0F` is not sent. | `profile.c`, `modbus_task.c`, `output_write.c` |
 | Inputs | Function `0x03`, registers `0x0081` (green) and `0x0082` (red), `0x0001` = pressed | `profile.c`, `modbus_task.c` |
-| Input-to-output relationship | Read at boot and when the I/O link returns (function `0x03`, register `0x00FD`, count 1). Faults if not `0x0000`. Never written. | `profile.c`, `modbus_task.c` |
+| Input-to-output relationship | At boot, before any channel write: function `0x06` register `0x0000` data `0x0800` (close all, three attempts), then function `0x06` register `0x00FD` data `0x0000` (unlink, three attempts), then function `0x03` read-back. Faults if the read-back is not `0x0000`. On a later I/O-link recovery: unlink and read-back only. `0x00FE` is never written. | `profile.c`, `modbus_task.c`, `boot_link.c` |
 
 ## Firmware against the datasheet
 
-The first row is a conflict. The others are checks, not conflicts.
+The output command now follows the datasheet. Relay contact state is still a bench check. The other rows are checks, not conflicts.
 
 | Topic | Datasheet | Firmware | Status |
 |---|---|---|---|
-| Output write | Only `0x10` on registers `0x0001` to `0x0008`. Function `0x0F` is not documented. | Sends `0x0F` coils. | **Conflict. Unverified.** Bench test whether the module answers. If it does not, the I/O link faults and the relays are never driven. |
+| Output write | `0x06` or `0x10` on channel registers `0x0001` to `0x0008`, command in the data field. Function `0x0F` is not documented. | Sends `0x06` with `0x0100` or `0x0200` on `0x0001` to `0x0003`. | **Matches the datasheet command. Unverified on the bench.** Relay state and I/O link OK still need a flash. |
 | Output meaning | `0x0000` = relay close, `0x0001` = relay open. | Bit 1 = on (energize). | **Unverified.** Measure which contact state each bit produces. |
 | Inputs | `0x0001` = on, NPN. | Same. | Matches. |
-| Relationship `0x00FD` | Default `0x0001` self-locking. A factory reset restores it. | Read at boot and on link recovery; faults if not 0x0000. Never written. | Read at boot and on link recovery; faults if not 0x0000 |
+| Relationship `0x00FD` | Default `0x0001` self-locking. A factory reset restores it. | Boot writes `0x0000` after close-all, then reads it back. Link recovery writes `0x0000` again and reads it back. Faults if the read-back is not `0x0000` and sends no channel write until it is. A failed read sends no channel write. Never writes `0x00FE`. | **Decision reversed 2026-12-10.** The piaya firmware does this and works on its bench, so the relationship is `0x0000` before any button is wired. Read-back on this machine is still unmeasured. |
 | Loss of comms | Not documented. | Faults and stops writing. | **Gap.** Outputs may hold their last state. Confirm on the bench. |
 
 ## Safety notes
 
 - The hardwired emergency stop, motor power, and overloads stay off this module. The module's outputs only drive contactor and door-controller inputs (see `controller-wiring.md`).
 - Because the module's behaviour without polling is not documented, do not rely on it to drop a motor when the ESP32 stops. The hardwired circuit must handle that case.
-- A factory reset of the module would bring back self-locking. A button press could then operate a relay with no host command. The firmware reads `0x00FD` at boot and again when the I/O link returns, and faults if the value is not `0x0000`. It never writes `0x00FD` or `0x00FE`. Correct the module by hand, then power-cycle it or reconnect so the next read can clear the fault.
+- A factory reset of the module would bring back self-locking. A button press could then operate a relay with no host command. At boot the firmware closes every channel, writes `0x00FD = 0x0000`, and reads it back. It writes that unlink again when the I/O link returns. A read-back other than `0x0000` faults, turns the outputs off, and sends no channel write. A failed read sends no channel write either. A failed close-all or unlink is an I/O link fault and is not treated as confirmed. The firmware never writes `0x00FE`. If the read-back stays wrong, set `0x00FD` by hand, then power-cycle the module or reconnect. The reason for writing `0x00FD` is that the piaya firmware does this and works on its bench, and the relationship must be `0x0000` before any button is wired.
 - That read is a guard, not the safety function. The hardwired emergency stop and the motor overloads are unchanged.
 
 ## Bench checks
@@ -36,9 +36,9 @@ The first row is a conflict. The others are checks, not conflicts.
 Run these with the contactor and motor disconnected, and with one master on the bus.
 
 1. Command shredder on, then off, through Manual on the panel. Measure the output terminals with a meter. Record the contact state for each command.
-2. Confirm the module accepts the `0x0F` write. Check the System screen I/O link reads OK. If it reads Lost, the write was not accepted.
+2. Confirm the module accepts the `0x06` write. Check the System screen I/O link reads OK, and measure the relay for open and close. Both are still unmeasured.
 3. Stop the ESP32 with a channel on. Note whether the relay drops and after how long.
-4. Read `0x00FD` after power-up. Record the value.
+4. Power up and read the boot log. Close-all and unlink should succeed, and the System screen Relay mode should be `0x0000`. Record the read-back. This boot write is still unmeasured on this machine.
 
 Record the results in the commissioning notes, marked as measured.
 
@@ -52,6 +52,6 @@ Measured 2026-12-08 with the read-only probe build (`CONFIG_BUS_PROBE=y`) on COM
 | N4D8B08, slave 2: `02 03 00 FD 00 01 15 C9` | `02 03 02 00 01 3D 84` | valid | `0x00FD` = `0x0001`, self-locking |
 
 - The module answers, so the I/O timeout in the normal build is not a wiring fault on the bus.
-- `0x00FD` is `0x0001` (self-locking). The firmware should fault on this value and block Start. Correct it by hand before any relay is wired: write `02 06 00 FD 00 00 18 09`, then read back with `02 03 00 FD 00 01 15 C9` and expect `02 03 02 00 00 FC 44`. Power-cycle the module and read again. This write has not been done yet and needs owner approval.
+- `0x00FD` was `0x0001` (self-locking) on that probe. The normal firmware now writes `0x0000` at boot and reads it back. That boot write has not been measured on this bench. If the read-back is still not `0x0000`, the manual frame remains `02 06 00 FD 00 00 18 09`, then read `02 03 00 FD 00 01 15 C9` and expect `02 03 02 00 00 FC 44`.
 - The probe build replaces the Modbus task while it runs. It never writes a coil or register. Reflash the normal build to restore the controller.
 - Output relays were not tested. Outputs remain unverified.

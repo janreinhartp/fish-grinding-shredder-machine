@@ -117,11 +117,11 @@ XY-S485 GND -- common reference -- scale GND -- N4D8B08 GND
 | Device | Slave ID | What the master does |
 |---|---:|---|
 | Scale monitor | 1 | Read holding registers 0 and 1, function `0x03` |
-| N4D8B08 | 2 | Write coils 0, 1, and 2, function `0x0F`. Read inputs 1 and 2 from holding registers `0x0081` and `0x0082`, function `0x03`. |
+| N4D8B08 | 2 | Write registers `0x0001`, `0x0002`, and `0x0003`, function `0x06` (`0x0100` open, `0x0200` close). Read inputs 1 and 2 from holding registers `0x0081` and `0x0082`, function `0x03`. |
 
-Coil 0 is the shredder contactor command (DO1). Coil 1 is the grinder (DO2). Coil 2 is the door-open command (DO3). Those coil outputs stay on the N4D8B08. They do not land on ESP32 pins.
+Register `0x0001` is the shredder contactor command (DO1). Register `0x0002` is the grinder (DO2). Register `0x0003` is the door-open command (DO3). Those outputs stay on the N4D8B08. They do not land on ESP32 pins.
 
-Input 1 is the green start button. Input 2 is the red stop button. A register value of `0x0001` means pressed. The firmware reads those two registers on each poll and does not write register `0x00FD` or `0x00FE`. It reads `0x00FD` at boot and when the I/O link returns, and faults if the value is not unrelated (`0x0000`). Before either button is used, set that register by hand so an input cannot operate a relay by itself. The hardware emergency stop stays off the ESP32.
+Input 1 is the green start button. Input 2 is the red stop button. A register value of `0x0001` means pressed. The firmware reads those two registers on each poll. At boot it closes every channel and writes `0x00FD = 0x0000`, then reads `0x00FD` back. It writes that unlink again when the I/O link returns. It never writes `0x00FE`. A read-back other than `0x0000` faults and sends no channel write. If that write does not stick, set `0x00FD` by hand so an input cannot operate a relay by itself. The hardware emergency stop stays off the ESP32.
 
 Bus rules:
 

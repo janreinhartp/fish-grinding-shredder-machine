@@ -106,9 +106,9 @@ Register `0x00FE` holds the baud code: 0 = 1200, 1 = 2400, 2 = 4800, 3 = 9600, 4
 
 Register `0x00FD` decides whether an input operates a relay by itself. The factory value is `0x0001`, self-locking. In that mode a press on green or red can change a relay with no command from the ESP32.
 
-Set the register to `0x0000`, unrelated, before either button is wired. The firmware never writes `0x00FD` or `0x00FE`. It reads `0x00FD` once after boot, before it trusts the green and red inputs, and again every time the I/O link goes from lost to OK. `0x0000` is accepted. Any other value faults the machine, turns the outputs off, and blocks green, red, and Start. The panel names that fault I/O relay mode. A failed read is an I/O link fault, not this one. Clear fault is allowed only after the link is healthy and a read returns `0x0000`. The firmware does not re-read while the link stays up, so the fix is to correct the module by hand, then power-cycle it or reconnect. This check is a guard. The hardwired emergency stop and the motor overloads are unchanged.
+The relationship must be `0x0000`, unrelated, before either button is wired. This reverses the earlier rule that the firmware never writes `0x00FD`. The piaya firmware writes close-all and `0x00FD = 0x0000` at init, and that works on its bench, so this firmware does the same. At boot, before any channel is driven, it sends function `0x06` register `0x0000` data `0x0800` (close all), then function `0x06` register `0x00FD` data `0x0000` (unlink). Each of those writes is tried three times. It then reads `0x00FD` back. When the I/O link returns later, it writes the unlink again and reads it back. It does not send close-all again on that recovery. `0x0000` is accepted. Any other read-back faults the machine, turns the outputs off, and blocks green, red, and Start. No channel write is sent until that read-back is `0x0000`. A failed read sends no channel write either. The panel names that fault I/O relay mode. A failed close-all, unlink, or read is an I/O link fault, not this one, and the failed write is not treated as confirmed. Outputs stay off. Clear fault is allowed only after the link is healthy and a read-back is `0x0000`. The firmware does not write the register again while the link stays up. If the read-back is still not `0x0000`, set the register by hand (the frame below), then power-cycle the module or reconnect. The firmware still never writes `0x00FE`. This check is a guard. The hardwired emergency stop and the motor overloads are unchanged.
 
-With a single Modbus master, slave 2, function `0x06`, register `0x00FD`, value `0x0000`. The RTU frame, CRC included, is:
+Manual fallback, if the boot read-back is not `0x0000`. Slave 2, function `0x06`, register `0x00FD`, value `0x0000`. The RTU frame, CRC included, is:
 
 ```text
 02 06 00 FD 00 00 18 09
@@ -120,7 +120,7 @@ Read it back with function `0x03`, register `0x00FD`, count 1:
 02 03 00 FD 00 01 15 C9
 ```
 
-A stored value of 0 replies `02 03 02 00 00 FC 44`. Remove power, power the module again, and read the register once more. Connect the buttons only after that second read is still 0.
+A stored value of 0 replies `02 03 02 00 00 FC 44`. After a manual write, remove power, power the module again, and read the register once more. Connect the buttons only after a read-back is still 0.
 
 The other legal values are `0x0001` self-locking, `0x0002` interlocking, and `0x0003` momentary. This machine uses `0x0000` only.
 
@@ -141,17 +141,39 @@ The hardware emergency stop stays off this module and off the ESP32.
 
 On this machine the three relay commands are:
 
-| Output | Firmware coil | Command |
+| Output | Bit | Register |
 |---|---:|---|
-| DO1 | 0 | Shredder contactor |
-| DO2 | 1 | Grinder contactor |
-| DO3 | 2 | Door open |
+| DO1 shredder | 0 | `0x0001` |
+| DO2 grinder | 1 | `0x0002` |
+| DO3 door open | 2 | `0x0003` |
 
-The firmware writes them with function `0x0F`, starting at coil 0, count 3. It rewrites that image about every 500 ms.
+The firmware writes each channel with function `0x06`. Bit 0 is register `0x0001` (shredder), bit 1 is register `0x0002` (grinder), and bit 2 is register `0x0003` (door open). A set bit sends data `0x0100` (open). A clear bit sends data `0x0200` (close). Each write is one request and one reply, and each is tried three times. The three-channel image is sent when it changes and about every 500 ms. A failed write is not stored as a known image. The I/O link goes lost, and the machine uses the existing I/O-link fault. The firmware does not send function `0x0F`.
 
-The command sheet documents a different write. Function `0x06` or `0x10` on holding registers `0x0001` through `0x0008` sends a command in the data field: `0x0100` opens a channel, `0x0200` closes it, and other values toggle, latch, pulse, or delay. A function `0x03` read of those registers returns `0x0001` for open and `0x0000` for closed. The sheet does not document coil function `0x0F`.
+The command sheet also documents function `0x10` on channel registers `0x0001` through `0x0008`. This firmware sends `0x06` only. The data field is two bytes: the high byte is the command and the low byte is the delay, used only by delay mode.
 
-After the ESP32 is the master, open Manual on the panel and turn one output on. The System screen I/O link is the result of the coil write. The link should read OK, and the matching relay should change. Relays on this module switch the contactor and door-controller inputs. They do not switch 220 V directly.
+| Data field | Command |
+|---|---|
+| `0x0100` | Open |
+| `0x0200` | Close |
+| `0x0300` | Toggle (self-locking) |
+| `0x0400` | Latch |
+| `0x0500` | Interlocking |
+| `0x0600` | Momentary (fixed 1 s pulse) |
+| `0x06NN` | Delay, NN = 0 to 255 s |
+
+Register `0x0000` with data `0x0700` opens all channels. Data `0x0800` closes all of them. A function `0x03` read of a channel register returns `0x0001` for open and `0x0000` for closed.
+
+The command table is from datasheet pages 5 and 6. The example frames there are for slave 1 and their CRCs check out:
+
+```text
+channel 1 toggle       01 06 00 01 03 00 D8 FA
+channel 1 delay 10 s   01 06 00 01 06 0A 5B AD
+open all               01 06 00 00 07 00 8B FA
+```
+
+`0x0600` is listed as momentary. Delay with NN = 0 would be the same data value. Unverified which one the module applies. The firmware sends `0x0100` and `0x0200` only. It does not send `0x0F`.
+
+After the ESP32 is the master, open Manual on the panel and turn one output on. The System screen I/O link is the result of these `0x06` writes. The link should read OK. Whether open and close change the relay contact is still a bench measurement. Relays on this module switch the contactor and door-controller inputs. They do not switch 220 V directly.
 
 ## Check from the panel
 
@@ -169,4 +191,4 @@ Connect the daisy chain to the XY-S485, power the controller, and open System.
 
 `Scale link Lost` or `I/O link Lost` means that slave did not answer a valid frame. Check power, A/B polarity, the shared ground, the slave ID, and that no second master is still connected.
 
-A scale reading that is stable on the OLED and wrong on the panel is the word-order check in the QLST section. An I/O link that stays lost is a coil write the module did not accept. An I/O link that reads OK while the relay stays still is the function-`0x06` command path in the command sheet, which this firmware does not send.
+A scale reading that is stable on the OLED and wrong on the panel is the word-order check in the QLST section. An I/O link that stays lost means a `0x06` write was not accepted. An I/O link that reads OK does not by itself show which contact state open and close produce. That still needs a meter on the bench.

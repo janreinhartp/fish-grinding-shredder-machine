@@ -47,12 +47,13 @@ Scale `result=OK` and N4D8B08 `result=TIMEOUT` means slave 2 sent nothing in the
 
 | # | Check | How | Pass when | Measured | Date |
 |---|---|---|---|---|---|
-| 1.1 | Relationship register | Power up; System screen `Relay mode` | Reads `0x0000`. If not, the panel shows `I/O relay mode`; set it by hand (`docs/rs485-device-setup.md`), power-cycle | | |
-| 1.2 | `0x0F` write accepted | System screen `I/O link` after boot. If Lost, run the bus probe above before changing the write | `OK`. If `Lost` with good wiring: the module rejects `0x0F` (a firmware task moves to `0x06`/`0x10`) | | |
+| 1.1 | Relationship register | Power up; System screen `Relay mode` | Reads `0x0000` after the boot unlink. If not, the panel shows `I/O relay mode`. Manual set (`docs/rs485-device-setup.md`) is the fallback, then power-cycle or reconnect | | |
+| 1.2 | `0x06` write accepted | System screen `I/O link` after boot, then Manual on and off for one channel. Meter the relay | `I/O link` reads `OK`, and the relay contact for open and close is recorded in 1.3 | | |
 | 1.3 | Contact state per command | Manual: shredder on, then off. Meter on the output terminals. Repeat for grinder and door | Record NO/NC behaviour for "on" and "off" for each channel | | |
 | 1.4 | Relays on comms loss | Turn one channel on in Manual, then hold the ESP32 in reset (or unplug RS485). Time it | Record: relay drops after ___ s, or holds | | |
 | 1.5 | Power-up output state | Power-cycle the module alone with a meter on one output | Record the state | | |
 | 1.6 | Green and red inputs | Press each on the dashboard | Green starts only when ready; red stops; neither switches a relay by itself | | |
+| 1.7 | Boot close-all and unlink | Power up and watch the `modbus` log, then the System screen `I/O link` | Log shows `close-all ok` and `unlink ok`, and `I/O link` reads `OK`. Still unmeasured until the owner flashes | | |
 
 If 1.4 shows the relays **hold**, the hardwired circuit must drop the motors when the controller stops. Record how it does.
 
@@ -71,7 +72,7 @@ If 1.4 shows the relays **hold**, the hardwired circuit must drop the motors whe
 |---|---|---|---|---|---|
 | 3.1 | I/O link fault | Unplug the I/O module's RS485 during idle | Fault `I/O link`, outputs off; Clear fault grey until reconnected | | |
 | 3.2 | Discharge timeout | Run a cycle with weight left on the pan (simulated stuck bin) | Fault `Discharge timeout` after Max discharge; all outputs off; door closes | | |
-| 3.3 | Relay-mode fault | Set `0x00FD` to `0x0001` by hand, power-cycle | Fault `I/O relay mode`, Start blocked; clears only after setting `0x0000` and reconnecting | | |
+| 3.3 | Relay-mode fault | Power-cycle. If the boot read-back stays at a value other than `0x0000` | Fault `I/O relay mode`, Start blocked; clears only after a later read-back of `0x0000` with a healthy link | | |
 
 ## 4. Live run (motors connected, after 1 to 3 pass)
 
@@ -87,3 +88,9 @@ If 1.4 shows the relays **hold**, the hardwired circuit must drop the motors whe
 ## Results
 
 Record the date, who ran it, firmware commit, and anything that failed. Update `docs/CHANGELOG.md` and the matching doc when a measured value changes a setting or pin.
+
+### Results log
+
+- 2026-12-10: Scale (slave 1) and N4D8B08 (slave 2, DIP A1 only) answer on the ESP32 bus after the A-wire fix. Boot log: `close-all ok`, `unlink ok`, `relationship read-back 0x0000`. No control faults at boot. Sections 1 to 3 partly done; motors and actuators are not yet wired (section 4 pending).
+- Backlog (not a bench item): the panel navigation is hard to use, the text is small, and the screens look like a prototype. Plan a UI pass before handover.
+- N4D8B08 silence: the cause was the loose A wire (yellow), not a module reset. Fixed 2026-12-10. The boot unlink still restores `0x0000` after any future reset. A 60 s watch showed no link faults.
