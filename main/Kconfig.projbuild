@@ -9,4 +9,14 @@ menu "Fish shredder"
             and logs the bytes that come back. It never writes a coil or
             register. Leave this off for the normal firmware.
 
+    config HMI_PERF_MONITOR
+        bool "LVGL performance monitor"
+        default n
+        select LV_USE_SYSMON
+        select LV_USE_PERF_MONITOR
+        help
+            Show LVGL's FPS and CPU overlay (LV_USE_PERF_MONITOR). Leave this
+            off for the normal firmware. Turn it on only to measure redraw
+            cost on the panel.
+
 endmenu

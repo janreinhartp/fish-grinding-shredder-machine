@@ -4,6 +4,7 @@
 #include "modbus/boot_link.h"
 #include "modbus/modbus_master.h"
 #include "modbus/output_write.h"
+#include "modbus/scale_tare.h"
 
 #include <string.h>
 
@@ -331,7 +332,13 @@ static void test_channel_mapping_and_image(void) {
     EXPECT(output_channel_command(2, false, &reg, &value));
     EXPECT_EQ_INT(reg, 0x0003);
     EXPECT_EQ_INT(value, 0x0200);
-    EXPECT(!output_channel_command(3, true, &reg, &value));
+    EXPECT(output_channel_command(3, true, &reg, &value));
+    EXPECT_EQ_INT(reg, 0x0004);
+    EXPECT_EQ_INT(value, 0x0100);
+    EXPECT(output_channel_command(3, false, &reg, &value));
+    EXPECT_EQ_INT(reg, 0x0004);
+    EXPECT_EQ_INT(value, 0x0200);
+    EXPECT(!output_channel_command(4, true, &reg, &value));
 
     fake_t f;
     fake_init(&f, NULL, 0);
@@ -352,6 +359,24 @@ static void test_channel_mapping_and_image(void) {
     expect_channel_frame(&f, 0, 1, 0x0001, 0x0200);
     expect_channel_frame(&f, 1, 1, 0x0002, 0x0100);
     expect_channel_frame(&f, 2, 1, 0x0003, 0x0200);
+
+    fake_init(&f, NULL, 0);
+    f.echo_last_tx = true;
+    link = make_link(&f);
+    /* Bit 3 is door reverse. The other channels are closed. */
+    EXPECT_EQ_INT(output_write_image(&link, 2, 0x08, 4), MODBUS_OK);
+    EXPECT_EQ_INT(f.frame_count, 4);
+    expect_channel_frame(&f, 0, 2, 0x0001, 0x0200);
+    expect_channel_frame(&f, 1, 2, 0x0002, 0x0200);
+    expect_channel_frame(&f, 2, 2, 0x0003, 0x0200);
+    expect_channel_frame(&f, 3, 2, 0x0004, 0x0100);
+
+    fake_init(&f, NULL, 0);
+    f.echo_last_tx = true;
+    link = make_link(&f);
+    EXPECT_EQ_INT(output_write_image(&link, 2, 0x04, 4), MODBUS_OK);
+    expect_channel_frame(&f, 2, 2, 0x0003, 0x0100);
+    expect_channel_frame(&f, 3, 2, 0x0004, 0x0200);
 }
 
 static void test_fc06_retries_three_times(void) {
@@ -368,7 +393,7 @@ static void test_fc06_retries_three_times(void) {
     EXPECT_EQ_INT(output_write_channel_retry(&link, 2, 0, true), MODBUS_ERR_TIMEOUT);
     EXPECT_EQ_INT(f.write_calls, 3);
     EXPECT_EQ_INT(output_write_image(&link, 2, 0x07, 0), MODBUS_ERR_ARGUMENT);
-    EXPECT_EQ_INT(output_write_channel_retry(&link, 2, 3, true), MODBUS_ERR_ARGUMENT);
+    EXPECT_EQ_INT(output_write_channel_retry(&link, 2, 4, true), MODBUS_ERR_ARGUMENT);
 }
 
 static void test_failed_write_does_not_confirm_and_faults(void) {
@@ -603,6 +628,51 @@ static void test_write_single_coil_exception(void) {
     EXPECT_EQ_INT(modbus_write_single_coil(&link, 2, 0, true), MODBUS_ERR_EXCEPTION);
 }
 
+static void test_scale_peel_frame(void) {
+    fake_t f;
+    fake_init(&f, NULL, 0);
+    f.echo_last_tx = true;
+    modbus_link_t link = make_link(&f);
+    EXPECT_EQ_INT(scale_tare_peel(&link, 1), MODBUS_OK);
+    EXPECT_EQ_INT(f.frame_count, 1);
+    const uint8_t frame[] = {0x01, 0x06, 0x00, 0x11, 0x00, 0x01, 0x18, 0x0F};
+    EXPECT(memcmp(f.frames[0], frame, sizeof frame) == 0);
+    expect_channel_frame(&f, 0, 1, 0x0011, 0x0001);
+
+    machine_core_t core;
+    machine_settings_t settings = machine_settings_defaults();
+    settings.door_close_ms = 0;
+    settings.door_dead_time_ms = 0;
+    machine_core_init(&core, &settings);
+    uint32_t now = 0;
+    scale_sample_t sample = {.grams = 0, .valid = true, .fresh = true};
+    machine_core_step(&core, now, sample, true, IO_RELATION_OK, true, NULL);
+    EXPECT_EQ_INT(machine_core_status(&core)->state, MACHINE_TARE_NEEDED);
+    EXPECT(!machine_core_status(&core)->tared);
+    operator_event_t tare = {.type = CMD_TARE, .level = false};
+    sample.grams = 40;
+    machine_core_step(&core, now + 10, sample, true, IO_RELATION_OK, true, &tare);
+    EXPECT(machine_core_status(&core)->peel_request);
+    EXPECT(!machine_core_status(&core)->empty_scale);
+    fake_init(&f, NULL, 0);
+    f.echo_last_tx = true;
+    link = make_link(&f);
+    EXPECT_EQ_INT(scale_tare_peel(&link, 1), MODBUS_OK);
+    EXPECT(memcmp(f.frames[0], frame, sizeof frame) == 0);
+    machine_core_peel_result(&core, true);
+    EXPECT(machine_core_status(&core)->tared);
+    EXPECT(!machine_core_status(&core)->peel_request);
+
+    machine_core_init(&core, &settings);
+    machine_core_step(&core, 0, sample, true, IO_RELATION_OK, true, NULL);
+    sample.grams = 80;
+    machine_core_step(&core, 10, sample, true, IO_RELATION_OK, true, &tare);
+    EXPECT(!machine_core_status(&core)->peel_request);
+    EXPECT(machine_core_status(&core)->empty_scale);
+    EXPECT(!machine_core_status(&core)->tared);
+    EXPECT_EQ_INT(f.write_calls, 1);
+}
+
 int main(void) {
     test_read_ok();
     test_read_function_04();
@@ -621,6 +691,7 @@ int main(void) {
     test_fc06_bad_echo();
     test_fc06_arguments();
     test_channel_mapping_and_image();
+    test_scale_peel_frame();
     test_fc06_retries_three_times();
     test_failed_write_does_not_confirm_and_faults();
     test_write_single_coil_on();

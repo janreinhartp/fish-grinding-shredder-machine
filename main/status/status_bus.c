@@ -16,6 +16,8 @@ static machine_settings_t s_settings;
 static bool s_start_allowed;
 static bool s_settings_save_failed;
 static bool s_settings_reset;
+static bool s_peel_pending;
+static bool s_peel_ok;
 
 bool status_bus_init(void) {
     s_mutex = xSemaphoreCreateMutex();
@@ -25,9 +27,9 @@ bool status_bus_init(void) {
     }
 
     s_machine = (machine_status_t){
-        .state = MACHINE_IDLE,
+        .state = MACHINE_HOMING,
         .fault = FAULT_NONE,
-        .outputs = {.shredder = false, .grinder = false, .door_open = false},
+        .outputs = {.shredder = false, .grinder = false, .door_open = false, .door_reverse = false},
     };
     s_io = (io_snapshot_t){
         .link_ok = true,
@@ -98,4 +100,25 @@ bool status_bus_take_command(operator_event_t *event) {
         return false;
     }
     return xQueueReceive(s_queue, event, 0) == pdTRUE;
+}
+
+void status_bus_set_peel_done(bool ok) {
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_peel_pending = true;
+    s_peel_ok = ok;
+    xSemaphoreGive(s_mutex);
+}
+
+bool status_bus_take_peel_done(bool *ok) {
+    if (ok == NULL || s_mutex == NULL) {
+        return false;
+    }
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool pending = s_peel_pending;
+    if (pending) {
+        *ok = s_peel_ok;
+        s_peel_pending = false;
+    }
+    xSemaphoreGive(s_mutex);
+    return pending;
 }

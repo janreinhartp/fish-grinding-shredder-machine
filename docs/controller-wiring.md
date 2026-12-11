@@ -117,9 +117,9 @@ XY-S485 GND -- common reference -- scale GND -- N4D8B08 GND
 | Device | Slave ID | What the master does |
 |---|---:|---|
 | Scale monitor | 1 | Read holding registers 0 and 1, function `0x03` |
-| N4D8B08 | 2 | Write registers `0x0001`, `0x0002`, and `0x0003`, function `0x06` (`0x0100` open, `0x0200` close). Read inputs 1 and 2 from holding registers `0x0081` and `0x0082`, function `0x03`. |
+| N4D8B08 | 2 | Write registers `0x0001`, `0x0002`, `0x0003`, and `0x0004`, function `0x06` (`0x0100` open, `0x0200` close). Read inputs 1 and 2 from holding registers `0x0081` and `0x0082`, function `0x03`. |
 
-Register `0x0001` is the shredder contactor command (DO1). Register `0x0002` is the grinder (DO2). Register `0x0003` is the door-open command (DO3). Those outputs stay on the N4D8B08. They do not land on ESP32 pins.
+Register `0x0001` is the shredder contactor command (DO1). Register `0x0002` is the grinder (DO2). Register `0x0003` is door forward (DO3). Register `0x0004` is door reverse (DO4). Those outputs stay on the N4D8B08. They do not land on ESP32 pins. The firmware never turns forward and reverse on together. Before a direction change it turns both off, then waits the door dead time. The default is 500 ms, a placeholder marked TBD, and it has not been measured. The electrical interlock and any relay rating are outside this firmware.
 
 Input 1 is the green start button. Input 2 is the red stop button. A register value of `0x0001` means pressed. The firmware reads those two registers on each poll. At boot it closes every channel and writes `0x00FD = 0x0000`, then reads `0x00FD` back. It writes that unlink again when the I/O link returns. It never writes `0x00FE`. A read-back other than `0x0000` faults and sends no channel write. If that write does not stick, set `0x00FD` by hand so an input cannot operate a relay by itself. The hardware emergency stop stays off the ESP32.
 
@@ -140,4 +140,4 @@ The System screen shows the scale link, the I/O link, both slave IDs, the baud r
 
 Motor power, the contactor coils, and the emergency stop are not wired to the ESP32. The N4D8B08 outputs switch the contactor and door-controller inputs through the interface the module requires. They do not switch 220 V directly.
 
-The door command has no position feedback into the ESP32. GPIO 16 is the UART receive pin, and GPIO 17 drives the converter's direction pin (DE and RE bridged).
+The door has no position feedback into the ESP32. Travel is timed only. GPIO 16 is the UART receive pin, and GPIO 17 drives the converter's direction pin (DE and RE bridged). Door forward, door close, manual door, and the dead time are placeholders and have not been measured.

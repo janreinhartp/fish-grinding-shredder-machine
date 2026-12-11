@@ -45,6 +45,22 @@ static void new_ui(ui_model_t *ui) {
     ui_init(ui, &settings);
 }
 
+static void test_dashboard_ko_short_does_nothing_and_long_tares(void) {
+    ui_model_t ui;
+    new_ui(&ui);
+    ui_view_t view = view_of(MACHINE_TARE_NEEDED, true);
+    operator_event_t command = confirm(&ui, &view);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_DASHBOARD);
+    ui_on_ko_long(&ui, &view, &command);
+    EXPECT_EQ_INT(command.type, CMD_TARE);
+    view.state = MACHINE_IDLE;
+    turn(&ui, &view, SHORT_PRESS);
+    ui_on_ko_long(&ui, &view, &command);
+    EXPECT_EQ_INT(command.type, CMD_NONE);
+    EXPECT_EQ_INT(ui.screen, UI_SCREEN_MENU);
+}
+
 static void test_dashboard_and_knob(void) {
     ui_model_t ui;
     new_ui(&ui);
@@ -139,8 +155,7 @@ static void test_ko_toggles_manual_and_red_exits(void) {
     EXPECT(command.level);
     turn(&ui, &idle, rotate(2));
     command = confirm(&ui, &idle);
-    EXPECT_EQ_INT(command.type, CMD_SET_DOOR);
-    EXPECT(command.level);
+    EXPECT_EQ_INT(command.type, CMD_DOOR_FORWARD);
     ui_view_t manual = view_of(MACHINE_MANUAL, true);
     ui_on_stop(&ui, &manual, &command);
     EXPECT_EQ_INT(command.type, CMD_EXIT_MANUAL);
@@ -189,8 +204,8 @@ static void test_settings_edit_save_and_discard(void) {
     EXPECT_EQ_INT(ui.settings.target_g, 25100);
     (void)confirm(&ui, &idle);
     EXPECT(!ui.editing);
-    turn(&ui, &idle, rotate(5));
-    EXPECT_EQ_INT(ui.row, 5);
+    turn(&ui, &idle, rotate(6));
+    EXPECT_EQ_INT(ui.row, 6);
     (void)confirm(&ui, &idle);
     EXPECT(ui.save_requested);
     ui_on_settings_saved(&ui, true);
@@ -222,7 +237,7 @@ static void test_edit_rejected_while_running(void) {
     int32_t target = ui.settings.target_g;
     turn(&ui, &running, rotate(1));
     EXPECT_EQ_INT(ui.settings.target_g, target);
-    int fields = 5;
+    int fields = 6;
     ui.row = fields;
     operator_event_t command = confirm(&ui, &running);
     EXPECT_EQ_INT(command.type, CMD_NONE);
@@ -242,7 +257,15 @@ static void test_instruction_and_steps(void) {
     view.armed = true;
     EXPECT(strcmp(ui_instruction(&view), "Settling") == 0);
     view.stable = true;
-    EXPECT(strcmp(ui_instruction(&view), "Press start") == 0);
+    EXPECT(strcmp(ui_instruction(&view), "Add fish") == 0);
+    view.state = MACHINE_HOMING;
+    EXPECT(strcmp(ui_instruction(&view), "Homing door") == 0);
+    view.state = MACHINE_TARE_NEEDED;
+    EXPECT(strcmp(ui_instruction(&view), "Tare needed") == 0);
+    view.empty_scale = true;
+    EXPECT(strcmp(ui_instruction(&view), "Empty the scale first") == 0);
+    view.empty_scale = false;
+    view.state = MACHINE_IDLE;
     EXPECT_EQ_INT(ui_progress_pct(&view), 100);
     view.grams = 40000;
     EXPECT_EQ_INT(ui_progress_pct(&view), 100);
@@ -309,7 +332,7 @@ static void test_max_discharge_row(void) {
     turn(&ui, &idle, rotate(1));
     (void)confirm(&ui, &idle);
     EXPECT_EQ_INT(ui.screen, UI_SCREEN_PROCESS);
-    EXPECT_EQ_INT(ui_row_count(&ui, &idle), 7);
+    EXPECT_EQ_INT(ui_row_count(&ui, &idle), 9);
     char text[64];
     ui_row_text(&ui, &idle, 1, text, sizeof text);
     EXPECT(strcmp(text, "Max discharge  10.0 s") == 0);
@@ -372,6 +395,7 @@ static void test_relation_blocks_buttons_and_names_the_fault(void) {
 }
 
 int main(void) {
+    test_dashboard_ko_short_does_nothing_and_long_tares();
     test_dashboard_and_knob();
     test_menu_opens_auto_manual_and_settings();
     test_manual_grey_unless_idle();

@@ -13,6 +13,8 @@ typedef enum {
     MACHINE_MOTOR_RUNON,
     MACHINE_BATCH_COMPLETE,
     MACHINE_MANUAL,
+    MACHINE_HOMING,
+    MACHINE_TARE_NEEDED,
     MACHINE_FAULT
 } machine_state_t;
 
@@ -39,7 +41,10 @@ typedef enum {
     CMD_EXIT_MANUAL,
     CMD_SET_SHREDDER,
     CMD_SET_GRINDER,
-    CMD_SET_DOOR
+    CMD_SET_DOOR,
+    CMD_DOOR_FORWARD,
+    CMD_DOOR_REVERSE,
+    CMD_TARE
 } operator_cmd_t;
 
 typedef struct {
@@ -50,12 +55,14 @@ typedef struct {
 typedef struct {
     bool shredder;
     bool grinder;
-    bool door_open;
+    bool door_open;    /* channel 3, door forward */
+    bool door_reverse; /* channel 4, door reverse */
 } output_image_t;
 
 typedef struct {
     int32_t grams;
-    bool valid;
+    bool valid; /* fresh and at or above -tare_tolerance_g; control uses this */
+    bool fresh; /* last successful read within stale_ms; no negative floor */
 } scale_sample_t;
 
 typedef struct {
@@ -71,6 +78,9 @@ typedef struct {
     uint32_t door_close_ms;
     uint32_t shredder_run_on_ms;
     uint32_t grinder_run_on_ms;
+    int32_t tare_tolerance_g;   /* placeholder grams; not a measured limit */
+    uint32_t door_manual_ms;    /* placeholder; manual door run */
+    uint32_t door_dead_time_ms; /* placeholder, TBD; both door channels off before a reversal */
 } machine_settings_t;
 
 typedef struct {
@@ -85,6 +95,10 @@ typedef struct {
     uint32_t stable_elapsed_ms;
     int32_t latest_g;
     int32_t trigger_weight_g;
+    bool tared;          /* QLST peel accepted this power cycle; cleared on init */
+    bool peel_request;   /* core wants one peel write; cleared when the result is applied */
+    uint32_t peel_seq;   /* increments on each new peel request */
+    bool empty_scale;    /* banner: weight was above +tare_tolerance_g */
 } machine_status_t;
 
 typedef struct {
@@ -96,6 +110,15 @@ typedef struct {
     int32_t window_max_g;
     uint32_t window_start_ms;
     bool window_open;
+    uint8_t door_goal;     /* 0 off, 1 forward, 2 reverse */
+    uint8_t door_last_on;  /* last direction that was energized */
+    bool door_wait;
+    uint32_t door_wait_since;
+    uint32_t door_on_since;
+    bool boot_pending;
+    bool cycle_homing;
+    bool close_pending;
+    bool manual_timing;
 } machine_core_t;
 
 machine_settings_t machine_settings_defaults(void);
@@ -109,5 +132,9 @@ io_relation_t io_relation_classify(bool read_ok, uint16_t value, uint16_t requir
 
 void machine_core_step(machine_core_t *core, uint32_t now_ms, scale_sample_t scale, bool io_ok,
                        io_relation_t relation, bool start_allowed, const operator_event_t *command);
+
+/* A failed peel leaves tare unset. ok sets Tared and leaves "Tare needed". */
+void machine_core_peel_result(machine_core_t *core, bool ok);
+
 const machine_status_t *machine_core_status(const machine_core_t *core);
 const char *machine_state_name(machine_state_t state);

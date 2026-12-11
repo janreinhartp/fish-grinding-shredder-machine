@@ -7,7 +7,7 @@
 
 #define SETTINGS_NAMESPACE "machine"
 #define SETTINGS_KEY "cfg"
-#define SETTINGS_MAX_BYTES 64
+#define SETTINGS_MAX_BYTES 80
 
 bool settings_store_load(machine_settings_t *out) {
     if (out == NULL) {

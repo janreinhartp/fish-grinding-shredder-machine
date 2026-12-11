@@ -4,7 +4,7 @@
 #include <string.h>
 
 enum { MENU_AUTO = 1, MENU_MANUAL = 2, MENU_SETTINGS = 3 };
-enum { MANUAL_SHREDDER = 0, MANUAL_GRINDER, MANUAL_DOOR, MANUAL_BACK, MANUAL_ROWS };
+enum { MANUAL_SHREDDER = 0, MANUAL_GRINDER, MANUAL_DOOR_FWD, MANUAL_DOOR_REV, MANUAL_BACK, MANUAL_ROWS };
 enum { GROUP_BATCH = 0, GROUP_PROCESS, GROUP_SYSTEM, GROUP_ROWS };
 
 typedef struct {
@@ -34,10 +34,13 @@ static const setting_field_t FIELDS[UI_SETTING_COUNT] = {
     FIELD_U("Door close", door_close_ms, 0, 120000, 100),
     FIELD_U("Shredder run-on", shredder_run_on_ms, 0, 300000, 100),
     FIELD_U("Grinder run-on", grinder_run_on_ms, 0, 300000, 100),
+    FIELD_S("Tare tolerance", tare_tolerance_g, 10, 2000, 10),
+    FIELD_U("Door manual", door_manual_ms, 0, 120000, 100),
+    FIELD_U("Door dead time", door_dead_time_ms, 0, 120000, 100),
 };
 
-static const int BATCH_FIELDS[] = {0, 1, 2, 3, 4};
-static const int PROCESS_FIELDS[] = {7, 8, 9, 10, 11};
+static const int BATCH_FIELDS[] = {0, 1, 2, 3, 4, 12};
+static const int PROCESS_FIELDS[] = {7, 8, 9, 10, 11, 13, 14};
 
 static int64_t field_get(const machine_settings_t *s, const setting_field_t *f) {
     const unsigned char *base = (const unsigned char *)s + f->offset;
@@ -107,7 +110,8 @@ static bool clear_fault_allowed(const ui_view_t *view) {
 }
 
 static bool automatic_cycle(machine_state_t state) {
-    return state != MACHINE_IDLE && state != MACHINE_MANUAL && state != MACHINE_FAULT;
+    return state != MACHINE_IDLE && state != MACHINE_MANUAL && state != MACHINE_FAULT &&
+           state != MACHINE_TARE_NEEDED;
 }
 
 static int menu_count(const ui_view_t *view) {
@@ -216,9 +220,12 @@ static void confirm_manual(ui_model_t *ui, operator_event_t *command) {
     } else if (ui->row == MANUAL_GRINDER) {
         flag = &ui->manual_grinder;
         type = CMD_SET_GRINDER;
-    } else if (ui->row == MANUAL_DOOR) {
-        flag = &ui->manual_door;
-        type = CMD_SET_DOOR;
+    } else if (ui->row == MANUAL_DOOR_FWD) {
+        emit(command, CMD_DOOR_FORWARD, false);
+        return;
+    } else if (ui->row == MANUAL_DOOR_REV) {
+        emit(command, CMD_DOOR_REVERSE, false);
+        return;
     } else if (ui->row == MANUAL_BACK) {
         clear_manual_flags(ui);
         emit(command, CMD_EXIT_MANUAL, false);
@@ -289,6 +296,9 @@ void ui_on_confirm(ui_model_t *ui, const ui_view_t *view, operator_event_t *comm
         return;
     }
     ui->notice_saved = false;
+    if (ui->screen == UI_SCREEN_DASHBOARD) {
+        return;
+    }
     if (!ui_row_enabled(ui, view, ui->row)) {
         return;
     }
@@ -312,6 +322,17 @@ void ui_on_confirm(ui_model_t *ui, const ui_view_t *view, operator_event_t *comm
     }
     if (ui->screen == UI_SCREEN_BATCH || ui->screen == UI_SCREEN_PROCESS) {
         confirm_editor(ui, view, command);
+    }
+}
+
+void ui_on_ko_long(ui_model_t *ui, const ui_view_t *view, operator_event_t *command) {
+    none(command);
+    if (ui == NULL || view == NULL) {
+        return;
+    }
+    ui->notice_saved = false;
+    if (ui->screen == UI_SCREEN_DASHBOARD) {
+        emit(command, CMD_TARE, false);
     }
 }
 
@@ -343,7 +364,7 @@ void ui_on_stop(ui_model_t *ui, const ui_view_t *view, operator_event_t *command
 }
 
 bool ui_settings_editable(machine_state_t state) {
-    return state == MACHINE_IDLE;
+    return state == MACHINE_IDLE || state == MACHINE_TARE_NEEDED;
 }
 
 bool ui_manual_allowed(machine_state_t state) {
@@ -432,6 +453,15 @@ const char *ui_instruction(const ui_view_t *view) {
     if (view->stopped) {
         return "Stopped";
     }
+    if (view->empty_scale) {
+        return "Empty the scale first";
+    }
+    if (view->state == MACHINE_HOMING) {
+        return "Homing door";
+    }
+    if (view->state == MACHINE_TARE_NEEDED) {
+        return "Tare needed";
+    }
     if (!view->scale_ok) {
         return "No scale";
     }
@@ -455,10 +485,6 @@ const char *ui_instruction(const ui_view_t *view) {
     }
     if (view->state == MACHINE_IDLE && view->grams >= view->target_g && !view->stable) {
         return "Settling";
-    }
-    if (view->state == MACHINE_IDLE && view->armed && view->stable && view->grams >= view->target_g &&
-        view->grams >= view->settings.minimum_batch_g) {
-        return "Press start";
     }
     return "Add fish";
 }
@@ -496,7 +522,10 @@ ui_step_mark_t ui_step_mark(const ui_view_t *view, int step) {
             active = 2;
         } else if (view->state == MACHINE_OPEN_DOOR) {
             active = 1;
-        } else if (view->state == MACHINE_IDLE) {
+        } else if (view->state == MACHINE_CLOSE_DOOR || view->state == MACHINE_HOMING) {
+            active = 3;
+        } else if (view->state == MACHINE_START_GRINDER || view->state == MACHINE_START_SHREDDER ||
+                   view->state == MACHINE_IDLE) {
             active = 0;
         }
     }
@@ -584,10 +613,14 @@ void ui_row_text(const ui_model_t *ui, const ui_view_t *view, int row, char *out
             name = "Grinder";
             level = ui->manual_grinder ? "On" : "Off";
             ms = view->settings.grinder_run_on_ms;
-        } else if (row == MANUAL_DOOR) {
-            name = "Door";
-            level = ui->manual_door ? "Open" : "Close";
-            ms = view->settings.door_open_ms;
+        } else if (row == MANUAL_DOOR_FWD) {
+            name = "Door forward";
+            level = "Run";
+            ms = view->settings.door_manual_ms;
+        } else if (row == MANUAL_DOOR_REV) {
+            name = "Door reverse";
+            level = "Run";
+            ms = view->settings.door_manual_ms;
         } else if (row == MANUAL_BACK) {
             snprintf(out, out_len, "Back");
             return;

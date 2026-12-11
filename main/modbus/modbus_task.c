@@ -11,6 +11,7 @@
 #include "modbus/boot_link.h"
 #include "modbus/modbus_master.h"
 #include "modbus/output_write.h"
+#include "modbus/scale_tare.h"
 #include "status/status_bus.h"
 
 static const char *TAG = "modbus";
@@ -19,6 +20,7 @@ static const char *TAG = "modbus";
 #define COIL_SHREDDER_BIT 0x01
 #define COIL_GRINDER_BIT 0x02
 #define COIL_DOOR_BIT 0x04
+#define COIL_DOOR_REV_BIT 0x08
 
 void modbus_task(void *arg);
 
@@ -37,7 +39,24 @@ static uint8_t coil_byte(const output_image_t *outputs) {
     if (outputs->door_open) {
         value |= COIL_DOOR_BIT;
     }
+    if (outputs->door_reverse) {
+        value |= COIL_DOOR_REV_BIT;
+    }
     return value;
+}
+
+/* One peel per peel_seq. The cancel value 0x0002 is never written. */
+static void maybe_peel(const modbus_link_t *link, const profile_scale_t *cfg, uint32_t *sent_seq) {
+    machine_status_t machine = status_bus_get_machine();
+    if (!machine.peel_request || machine.peel_seq == 0 || machine.peel_seq == *sent_seq) {
+        return;
+    }
+    modbus_status_t status = scale_tare_peel(link, cfg->slave);
+    *sent_seq = machine.peel_seq;
+    status_bus_set_peel_done(status == MODBUS_OK);
+    if (status != MODBUS_OK) {
+        ESP_LOGW(TAG, "tare peel failed (modbus status %d)", (int)status);
+    }
 }
 
 static void poll_scale(const modbus_link_t *link, const profile_scale_t *cfg) {
@@ -144,12 +163,14 @@ void modbus_task(void *arg) {
     bool boot_done = false;    /* close-all has completed once; later losses only unlink */
     bool inputs_trusted = false;
     bool link_was_ok = false; /* local; the snapshot starts true before any write */
+    uint32_t sent_peel_seq = 0;
 
     TickType_t wake = xTaskGetTickCount();
     const TickType_t period = pdMS_TO_TICKS(profile->timing.poll_ms);
 
     for (;;) {
         poll_scale(link, &profile->scale);
+        maybe_peel(link, &profile->scale, &sent_peel_seq);
 
         const profile_io_t *io_cfg = &profile->io;
         bool drive_outputs = link_was_ok;

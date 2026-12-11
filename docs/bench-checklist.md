@@ -52,8 +52,10 @@ Scale `result=OK` and N4D8B08 `result=TIMEOUT` means slave 2 sent nothing in the
 | 1.3 | Contact state per command | Manual: shredder on, then off. Meter on the output terminals. Repeat for grinder and door | Record NO/NC behaviour for "on" and "off" for each channel | | |
 | 1.4 | Relays on comms loss | Turn one channel on in Manual, then hold the ESP32 in reset (or unplug RS485). Time it | Record: relay drops after ___ s, or holds | | |
 | 1.5 | Power-up output state | Power-cycle the module alone with a meter on one output | Record the state | | |
-| 1.6 | Green and red inputs | Press each on the dashboard | Green starts only when ready; red stops; neither switches a relay by itself | | |
+| 1.6 | Green and red inputs | Press each on the dashboard | A ready, tared, stable weight starts with no green press. Red stops and drops the outputs. It does not run the timed door close. Neither button switches a relay by itself | | |
 | 1.7 | Boot close-all and unlink | Power up and watch the `modbus` log, then the System screen `I/O link` | Log shows `close-all ok` and `unlink ok`, and `I/O link` reads `OK`. Still unmeasured until the owner flashes | | |
+| 1.8 | Boot homing | Power up with the I/O link healthy, then again with the link unplugged | Banner `Homing door`, channel 4 (door reverse) runs for the door-close placeholder, then both door channels are off and the banner is `Tare needed`. With the link down the banner stays on the fault until the link returns, then the close runs. Times are placeholders and are not measured | | |
+| 1.9 | Door reverse and interlock | In Manual, run door forward, then door reverse, with a meter on DO3 and DO4 | Forward and reverse are never both on. Both are off for the dead-time placeholder (500 ms, TBD) before the new direction. Each run lasts the manual-door placeholder, then both are off. No electrical rating is set here | | |
 
 If 1.4 shows the relays **hold**, the hardwired circuit must drop the motors when the controller stops. Record how it does.
 
@@ -65,6 +67,8 @@ If 1.4 shows the relays **hold**, the hardwired circuit must drop the motors whe
 | 2.2 | Word order | Known weight (e.g. 1.234 kg or larger) on the pan; compare OLED with panel kg | Panel = OLED. A huge number means the word order is wrong | | |
 | 2.3 | Auto-zero | Read registers 1007 (zero stabilisation time) and 1008 (auto-zero range) | Range is below the reset threshold, so an empty bin with residue is not re-zeroed; record both values | | |
 | 2.4 | Stability | Load to target; watch the panel's stable indicator | Becomes stable within the Stable setting | | |
+| 2.5 | Tare peel | Empty the pan. Long-press KO on the dashboard. Watch the weight and a bus capture | Frame `01 06 00 11 00 01 18 0F` is sent once. The panel says `Tared` and the weight reads 0 g. Power-up clears the tare and shows `Tare needed`. The 50 g tolerance is a placeholder | | |
+| 2.6 | Tare refusal | Put more than the tare tolerance on the pan. Long-press KO | Nothing is written to the scale. Banner says `Empty the scale first`. The machine stays not tared | | |
 
 ## 3. Faults
 
@@ -80,10 +84,11 @@ If 1.4 shows the relays **hold**, the hardwired circuit must drop the motors whe
 |---|---|---|---|---|
 | 4.1 | E-stop | Hardwired e-stop drops both motors with the firmware running | | |
 | 4.2 | Motor direction and overloads | Correct rotation; overload trips set | | |
-| 4.3 | Door timing | Door fully opens in `Door open` and closes in `Door close` | | |
+| 4.3 | Door timing and stop | One auto batch, then a confirmed stop during a door move | Door forward runs for the door-forward placeholder, both door channels are off for the hold, then door reverse runs for the door-close placeholder. After the motors, homing runs door reverse again. A confirmed stop drops every output and does not run that reverse close. All of these times are placeholders and are not measured | | |
 | 4.4 | Max discharge tuning | Normal batch empties well inside Max discharge; record a real discharge time and the value set | | |
 | 4.5 | Run-on timers | Shredder and grinder clear the chamber before stopping | | |
 | 4.6 | Full fish batch | Weigh, start, grind, shred, discharge, rearm, three batches in a row | | |
+| 4.7 | Redraw flicker | Watch the dashboard for about 10 seconds with a steady weight. Labels and the weight stay steady, with no visible flicker. Optional: enable `HMI_PERF_MONITOR` and record the FPS | | |
 
 ## Results
 

@@ -13,12 +13,14 @@ add_library(firmware_host STATIC
     ${ROOT}/main/modbus/modbus_master.c
     ${ROOT}/main/modbus/output_write.c
     ${ROOT}/main/modbus/boot_link.c
+    ${ROOT}/main/modbus/scale_tare.c
     ${ROOT}/main/device/scale_decode.c
     ${ROOT}/main/device/profile.c
     ${ROOT}/main/ui/encoder_decode.c
     ${ROOT}/main/ui/ui_logic.c
     ${ROOT}/main/ui/panel_buttons.c
     ${ROOT}/main/ui/start_button.c
+    ${ROOT}/main/hmi/redraw.c
 )
 target_include_directories(firmware_host PUBLIC ${ROOT}/main)
 
@@ -37,3 +39,4 @@ add_host_test(test_encoder_decode)
 add_host_test(test_ui_logic)
 add_host_test(test_panel_buttons)
 add_host_test(test_start_button)
+add_host_test(test_redraw)

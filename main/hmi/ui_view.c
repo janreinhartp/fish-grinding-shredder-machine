@@ -3,20 +3,34 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "hmi/redraw.h"
+
 #include "device/profile.h"
 #include "lvgl.h"
 
 #define TEXT_LEN 96
-#define LIST_ROWS_MAX 8
+#define LIST_ROWS_MAX 10
+
+typedef struct {
+    redraw_u32_t text_color;
+    redraw_u32_t bg_color;
+    redraw_u32_t bg_opa;
+    redraw_row_t paint;
+} row_cache_t;
 
 typedef struct {
     lv_obj_t *page;
     lv_obj_t *state;
     lv_obj_t *weight;
+    lv_obj_t *info;
     lv_obj_t *target;
     lv_obj_t *bar;
     lv_obj_t *instruction;
     lv_obj_t *banner;
+    redraw_u32_t state_color;
+    redraw_u32_t instruction_color;
+    redraw_u32_t banner_color;
+    redraw_u32_t bar_value;
 } dash_page_t;
 
 typedef struct {
@@ -24,6 +38,8 @@ typedef struct {
     lv_obj_t *weight;
     lv_obj_t *steps[UI_STEP_COUNT];
     lv_obj_t *banner;
+    redraw_u32_t step_color[UI_STEP_COUNT];
+    redraw_u32_t banner_color;
 } auto_page_t;
 
 typedef struct {
@@ -31,6 +47,9 @@ typedef struct {
     lv_obj_t *rows[LIST_ROWS_MAX];
     lv_obj_t *banner;
     int row_count;
+    redraw_count_t shown;
+    row_cache_t row_style[LIST_ROWS_MAX];
+    redraw_u32_t banner_color;
 } list_page_t;
 
 static dash_page_t s_dash;
@@ -47,6 +66,24 @@ static void set_text(lv_obj_t *label, const char *text) {
     const char *current = lv_label_get_text(label);
     if (current == NULL || strcmp(current, text) != 0) {
         lv_label_set_text(label, text);
+    }
+}
+
+static void set_text_color_if_changed(lv_obj_t *obj, redraw_u32_t *slot, uint32_t color) {
+    if (redraw_u32_changed(slot, color)) {
+        lv_obj_set_style_text_color(obj, lv_color_hex(color), 0);
+    }
+}
+
+static void set_bg_color_if_changed(lv_obj_t *obj, redraw_u32_t *slot, uint32_t color) {
+    if (redraw_u32_changed(slot, color)) {
+        lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
+    }
+}
+
+static void set_bg_opa_if_changed(lv_obj_t *obj, redraw_u32_t *slot, uint32_t opa) {
+    if (redraw_u32_changed(slot, opa)) {
+        lv_obj_set_style_bg_opa(obj, (lv_opa_t)opa, 0);
     }
 }
 
@@ -92,21 +129,21 @@ static void make_list(list_page_t *list, const char *title, int rows) {
     list->banner = make_label(list->page, &lv_font_montserrat_14, 0xF9A825);
 }
 
-static void paint_row(lv_obj_t *label, bool selected, bool disabled) {
+static void paint_row(lv_obj_t *label, row_cache_t *cache, bool selected, bool disabled) {
     if (selected && disabled) {
-        lv_obj_set_style_bg_color(label, lv_color_hex(0x2A2A2A), 0);
-        lv_obj_set_style_bg_opa(label, LV_OPA_COVER, 0);
-        lv_obj_set_style_text_color(label, lv_color_hex(0x757575), 0);
+        set_bg_color_if_changed(label, &cache->bg_color, 0x2A2A2A);
+        set_bg_opa_if_changed(label, &cache->bg_opa, LV_OPA_COVER);
+        set_text_color_if_changed(label, &cache->text_color, 0x757575);
     } else if (selected) {
-        lv_obj_set_style_bg_color(label, lv_color_hex(0x1B5E20), 0);
-        lv_obj_set_style_bg_opa(label, LV_OPA_COVER, 0);
-        lv_obj_set_style_text_color(label, lv_color_hex(0xFFFFFF), 0);
+        set_bg_color_if_changed(label, &cache->bg_color, 0x1B5E20);
+        set_bg_opa_if_changed(label, &cache->bg_opa, LV_OPA_COVER);
+        set_text_color_if_changed(label, &cache->text_color, 0xFFFFFF);
     } else if (disabled) {
-        lv_obj_set_style_bg_opa(label, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_text_color(label, lv_color_hex(0x616161), 0);
+        set_bg_opa_if_changed(label, &cache->bg_opa, LV_OPA_TRANSP);
+        set_text_color_if_changed(label, &cache->text_color, 0x616161);
     } else {
-        lv_obj_set_style_bg_opa(label, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_text_color(label, lv_color_hex(0xFFFFFF), 0);
+        set_bg_opa_if_changed(label, &cache->bg_opa, LV_OPA_TRANSP);
+        set_text_color_if_changed(label, &cache->text_color, 0xFFFFFF);
     }
 }
 
@@ -143,25 +180,37 @@ static uint32_t instruction_color(const char *text) {
         return 0xE53935;
     }
     if (strcmp(text, "No scale") == 0 || strcmp(text, "Scale lost") == 0 ||
-        strcmp(text, "Empty the bin") == 0) {
+        strcmp(text, "Empty the bin") == 0 || strcmp(text, "Empty the scale first") == 0 ||
+        strcmp(text, "Homing door") == 0) {
         return 0xF9A825;
     }
-    if (strcmp(text, "Press start") == 0 || strcmp(text, "Cycle complete") == 0) {
+    if (strcmp(text, "Cycle complete") == 0 || strcmp(text, "Tare needed") == 0) {
         return 0x43A047;
     }
     return 0xFFFFFF;
 }
 
-static void paint_banner(lv_obj_t *banner, const ui_model_t *ui, const ui_view_t *view) {
+static void paint_banner(lv_obj_t *banner, redraw_u32_t *banner_color, const ui_model_t *ui,
+                          const ui_view_t *view) {
+    const char *text = "";
+    uint32_t color = 0xF9A825;
     if (view->scale_warning) {
-        set_text(banner, "Scale lost");
-        lv_obj_set_style_text_color(banner, lv_color_hex(0xF9A825), 0);
+        text = "Scale lost";
+    } else if (view->empty_scale) {
+        text = "Empty the scale first";
+    } else if (view->fault != FAULT_NONE) {
+        text = ui_fault_name(view->fault);
+        color = 0xE53935;
+    } else if (view->state == MACHINE_HOMING) {
+        text = "Homing door";
+    } else if (view->state == MACHINE_TARE_NEEDED) {
+        text = "Tare needed";
     } else if (ui->notice_saved) {
-        set_text(banner, "Settings saved");
-        lv_obj_set_style_text_color(banner, lv_color_hex(0x43A047), 0);
-    } else {
-        set_text(banner, "");
+        text = "Settings saved";
+        color = 0x43A047;
     }
+    set_text(banner, text);
+    set_text_color_if_changed(banner, banner_color, color);
 }
 static ui_view_t logic_view(const machine_status_t *machine, const scale_snapshot_t *scale,
                             const io_snapshot_t *io, uint32_t now_ms) {
@@ -181,6 +230,8 @@ static ui_view_t logic_view(const machine_status_t *machine, const scale_snapsho
     view.stopped = machine->stopped;
     view.cycle_complete = machine->cycle_complete;
     view.scale_warning = machine->scale_warning;
+    view.tared = machine->tared;
+    view.empty_scale = machine->empty_scale;
     view.grams = view.scale_ok ? scale->grams : machine->latest_g;
     view.shredder = machine->outputs.shredder;
     view.grinder = machine->outputs.grinder;
@@ -193,22 +244,28 @@ static void render_dashboard(const ui_model_t *ui, const ui_view_t *view) {
     const char *cause = ui_fault_name(view->fault);
     if (cause[0] != '\0') {
         set_text(s_dash.state, cause);
-        lv_obj_set_style_text_color(s_dash.state, lv_color_hex(0xE53935), 0);
+        set_text_color_if_changed(s_dash.state, &s_dash.state_color, 0xE53935);
     } else {
         set_text(s_dash.state, machine_state_name(view->state));
-        lv_obj_set_style_text_color(s_dash.state, lv_color_hex(0x9E9E9E), 0);
+        set_text_color_if_changed(s_dash.state, &s_dash.state_color, 0x9E9E9E);
     }
     ui_format_weight(view->grams, text, sizeof text);
     set_text(s_dash.weight, text);
+    snprintf(text, sizeof text, "Tolerance  %ld g   %s   %s", (long)view->settings.tare_tolerance_g,
+             view->tared ? "Tared" : "Not tared", view->state == MACHINE_MANUAL ? "Manual" : "Auto");
+    set_text(s_dash.info, text);
     char target[24];
     ui_format_weight(view->target_g, target, sizeof target);
     snprintf(text, sizeof text, "Target  %s", target);
     set_text(s_dash.target, text);
-    lv_bar_set_value(s_dash.bar, ui_progress_pct(view), LV_ANIM_OFF);
+    uint32_t pct = (uint32_t)ui_progress_pct(view);
+    if (redraw_u32_changed(&s_dash.bar_value, pct)) {
+        lv_bar_set_value(s_dash.bar, (int32_t)pct, LV_ANIM_OFF);
+    }
     const char *instruction = ui_instruction(view);
     set_text(s_dash.instruction, instruction);
-    lv_obj_set_style_text_color(s_dash.instruction, lv_color_hex(instruction_color(instruction)), 0);
-    paint_banner(s_dash.banner, ui, view);
+    set_text_color_if_changed(s_dash.instruction, &s_dash.instruction_color, instruction_color(instruction));
+    paint_banner(s_dash.banner, &s_dash.banner_color, ui, view);
 }
 
 static void render_auto(const ui_model_t *ui, const ui_view_t *view) {
@@ -224,9 +281,9 @@ static void render_auto(const ui_model_t *ui, const ui_view_t *view) {
         } else if (mark == UI_STEP_DONE) {
             color = 0x2E7D32;
         }
-        lv_obj_set_style_text_color(s_auto.steps[i], lv_color_hex(color), 0);
+        set_text_color_if_changed(s_auto.steps[i], &s_auto.step_color[i], color);
     }
-    paint_banner(s_auto.banner, ui, view);
+    paint_banner(s_auto.banner, &s_auto.banner_color, ui, view);
 }
 
 static void render_list(list_page_t *list, const ui_model_t *ui, const ui_view_t *view) {
@@ -234,18 +291,25 @@ static void render_list(list_page_t *list, const ui_model_t *ui, const ui_view_t
     if (count > list->row_count) {
         count = list->row_count;
     }
+    bool show_changed = redraw_count_changed(&list->shown, count);
     for (int i = 0; i < list->row_count; i++) {
         if (i < count) {
             char text[TEXT_LEN];
             ui_row_text(ui, view, i, text, sizeof text);
-            set_text(list->rows[i], text);
-            paint_row(list->rows[i], i == ui->row, !ui_row_enabled(ui, view, i));
-            lv_obj_remove_flag(list->rows[i], LV_OBJ_FLAG_HIDDEN);
-        } else {
+            bool selected = i == ui->row;
+            bool disabled = !ui_row_enabled(ui, view, i);
+            if (redraw_row_changed(&list->row_style[i].paint, selected, disabled, text)) {
+                set_text(list->rows[i], text);
+                paint_row(list->rows[i], &list->row_style[i], selected, disabled);
+            }
+            if (show_changed) {
+                lv_obj_remove_flag(list->rows[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        } else if (show_changed) {
             lv_obj_add_flag(list->rows[i], LV_OBJ_FLAG_HIDDEN);
         }
     }
-    paint_banner(list->banner, ui, view);
+    paint_banner(list->banner, &list->banner_color, ui, view);
 }
 
 static void render_system(const ui_model_t *ui, const ui_view_t *view, const scale_snapshot_t *scale,
@@ -270,10 +334,13 @@ static void render_system(const ui_model_t *ui, const ui_view_t *view, const sca
     ui_relation_text(io->relation, io->relation_value, text, sizeof text);
     set_text(s_system.rows[7], text);
     for (int i = 0; i < s_system.row_count; i++) {
-        paint_row(s_system.rows[i], false, false);
-        lv_obj_set_style_text_color(s_system.rows[i], lv_color_hex(0xBDBDBD), 0);
+        const char *text_now = lv_label_get_text(s_system.rows[i]);
+        if (redraw_row_changed(&s_system.row_style[i].paint, false, false, text_now)) {
+            paint_row(s_system.rows[i], &s_system.row_style[i], false, false);
+        }
+        set_text_color_if_changed(s_system.rows[i], &s_system.row_style[i].text_color, 0xBDBDBD);
     }
-    paint_banner(s_system.banner, ui, view);
+    paint_banner(s_system.banner, &s_system.banner_color, ui, view);
 }
 
 void ui_view_init(void) {
@@ -290,6 +357,7 @@ void ui_view_init(void) {
     lv_label_set_text(title, "FISH SHREDDER");
     s_dash.state = make_label(s_dash.page, &lv_font_montserrat_14, 0x9E9E9E);
     s_dash.weight = make_label(s_dash.page, &lv_font_montserrat_28, 0xFFFFFF);
+    s_dash.info = make_label(s_dash.page, &lv_font_montserrat_14, 0xBDBDBD);
     s_dash.target = make_label(s_dash.page, &lv_font_montserrat_14, 0x9E9E9E);
     s_dash.bar = lv_bar_create(s_dash.page);
     lv_obj_set_width(s_dash.bar, LV_PCT(100));
@@ -310,10 +378,10 @@ void ui_view_init(void) {
     s_auto.banner = make_label(s_auto.page, &lv_font_montserrat_14, 0xF9A825);
 
     make_list(&s_menu, "MENU", 4);
-    make_list(&s_manual, "MANUAL", 4);
+    make_list(&s_manual, "MANUAL", 5);
     make_list(&s_settings, "SETTINGS", 3);
-    make_list(&s_batch, "BATCH", 7);
-    make_list(&s_process, "PROCESS", 7);
+    make_list(&s_batch, "BATCH", 8);
+    make_list(&s_process, "PROCESS", 9);
     make_list(&s_system, "SYSTEM", 8);
 
     s_pages[UI_SCREEN_DASHBOARD] = s_dash.page;

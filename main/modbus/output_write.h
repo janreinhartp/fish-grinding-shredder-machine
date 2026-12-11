@@ -4,15 +4,16 @@
 
 #include "modbus/modbus_master.h"
 
-#define OUTPUT_CHANNEL_COUNT 3
+#define OUTPUT_CHANNEL_COUNT 4
 
 typedef struct {
     bool known; /* true only after the slave has accepted `byte` */
     uint8_t byte;
 } output_confirm_t;
 
-/* Bit 0 is register 0x0001 (shredder), bit 1 is 0x0002 (grinder), bit 2 is 0x0003 (door).
- * A set bit sends 0x0100 (open). A clear bit sends 0x0200 (close). */
+/* Bit 0 is register 0x0001 (shredder), bit 1 is 0x0002 (grinder), bit 2 is 0x0003
+ * (door forward), bit 3 is 0x0004 (door reverse). A set bit sends 0x0100 (open).
+ * A clear bit sends 0x0200 (close). Forward and reverse are never both set by the core. */
 bool output_channel_command(unsigned bit, bool on, uint16_t *reg, uint16_t *value);
 
 /* One function 0x06 write, tried three times. Returns the first success or the last error. */

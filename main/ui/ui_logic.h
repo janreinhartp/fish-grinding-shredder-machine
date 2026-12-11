@@ -18,7 +18,7 @@ typedef enum {
     UI_SCREEN_COUNT
 } ui_screen_t;
 
-#define UI_SETTING_COUNT 12
+#define UI_SETTING_COUNT 15
 #define UI_STEP_COUNT 5
 
 typedef enum {
@@ -57,6 +57,8 @@ typedef struct {
     bool shredder;
     bool grinder;
     bool door;
+    bool tared;
+    bool empty_scale;
     io_relation_t relation;
 } ui_view_t;
 
@@ -66,8 +68,11 @@ void ui_init(ui_model_t *ui, const machine_settings_t *settings);
 void ui_on_encoder(ui_model_t *ui, const ui_view_t *view, const enc_event_t *event,
                    operator_event_t *command);
 
-/* KO. Confirms the selected row. Does not start or stop. */
+/* KO short press. Confirms the selected row. On the dashboard it does nothing. */
 void ui_on_confirm(ui_model_t *ui, const ui_view_t *view, operator_event_t *command);
+
+/* KO long press. On the dashboard it requests a tare. Elsewhere it does nothing. */
+void ui_on_ko_long(ui_model_t *ui, const ui_view_t *view, operator_event_t *command);
 
 /* Green. Start only from the dashboard or Auto. */
 void ui_on_start(ui_model_t *ui, const ui_view_t *view, operator_event_t *command);

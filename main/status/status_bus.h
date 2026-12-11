@@ -52,3 +52,7 @@ bool status_bus_get_settings_reset(void);
 /* Non-blocking. send returns false when the queue is full; take returns false when empty. */
 bool status_bus_send_command(const operator_event_t *event);
 bool status_bus_take_command(operator_event_t *event);
+
+/* Modbus reports one peel write. Control applies it once. */
+void status_bus_set_peel_done(bool ok);
+bool status_bus_take_peel_done(bool *ok);

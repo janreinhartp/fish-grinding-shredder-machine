@@ -36,15 +36,22 @@ void control_task(void *arg) {
         settings = status_bus_get_settings();
         machine_core_set_settings(&s_core, &settings);
 
+        bool peel_ok = false;
+        if (status_bus_take_peel_done(&peel_ok)) {
+            machine_core_peel_result(&s_core, peel_ok);
+        }
+
         scale_snapshot_t scale = status_bus_get_scale();
         uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
         int32_t age_ms = (int32_t)(now_ms - scale.sample_ms);
         if (age_ms < 0) {
             age_ms = 0; /* sample timestamp is slightly ahead of this clock read */
         }
+        bool fresh = scale.last_ok && (uint32_t)age_ms <= profile->timing.stale_ms;
         scale_sample_t sample = {
             .grams = scale.grams,
-            .valid = scale.last_ok && scale.grams >= 0 && (uint32_t)age_ms <= profile->timing.stale_ms,
+            .valid = fresh && scale.grams >= -s_core.settings.tare_tolerance_g,
+            .fresh = fresh,
         };
 
         operator_event_t command = {.type = CMD_NONE, .level = false};

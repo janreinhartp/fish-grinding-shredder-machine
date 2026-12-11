@@ -9,11 +9,14 @@ machine_settings_t machine_settings_defaults(void) {
         .reset_threshold_g = 500,
         .grinder_startup_ms = 2000,
         .shredder_startup_ms = 2000,
-        .door_open_ms = 5000,
+        .door_open_ms = 2000,
         .discharge_ms = 10000,
-        .door_close_ms = 5000,
+        .door_close_ms = 4000,
         .shredder_run_on_ms = 5000,
         .grinder_run_on_ms = 8000,
+        .tare_tolerance_g = 50,
+        .door_manual_ms = 2000,
+        .door_dead_time_ms = 500,
     };
     return s;
 }
@@ -35,6 +38,9 @@ bool machine_settings_valid(const machine_settings_t *settings) {
         return false;
     }
     if (settings->discharge_ms < 1000) {
+        return false;
+    }
+    if (settings->tare_tolerance_g <= 0) {
         return false;
     }
     return true;

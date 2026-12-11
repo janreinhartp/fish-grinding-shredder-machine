@@ -64,6 +64,14 @@ The real-time net weight is a signed 32-bit value in holding registers 0 and 1, 
 
 The firmware decodes that pair with register 0 as the low word (`SCALE_DECODE_S32_LE_GRAMS` in `main/device/profile.c`). After the bus is connected, compare a known weight on the OLED with the kilograms on the panel. Agreement confirms the word order. This check has not been run, so the reading stays unverified on the bench.
 
+The tare is the QLST's own peel, not a firmware offset. It is lost at power-up, so the panel asks for it after every boot. This reverses the earlier rule that the firmware never writes the scale. A long press of KO on the dashboard, while the absolute weight is within the tare tolerance, sends one function `0x06` write to slave 1, register `0x0011`, value `0x0001`. The frame, CRC included, is:
+
+```text
+01 06 00 11 00 01 18 0F
+```
+
+That write is a single try. A failed peel leaves the machine not tared. It is not an I/O-link fault. The cancel value `0x0002` (`01 06 00 11 00 02 58 0E`) is not sent. If the absolute weight is above the tare tolerance, the firmware sends nothing and the banner says `Empty the scale first`. The default tare tolerance is 50 g. That number is a placeholder and has not been measured. Confirm on the bench that a successful peel reads 0 g and that power-up clears the tare.
+
 ### Calibration
 
 Calibrate in grams, with the cell cable dressed the way it will stay. Moving or bending the cable after calibration changes the reading. The menu password leaves the factory as 1111.
@@ -77,7 +85,7 @@ The same two steps over Modbus, slave 1, are: write 1 to register 18 while the p
 
 Registers 1007 and 1008 are the automatic zero chase. The module recenters zero by itself when the net weight stays under that range. After calibration, an empty bin should sit near zero, and a test weight should stay on the display. If a real load walks back to zero, reduce the auto-zero range from the menu.
 
-The firmware polls registers 0 and 1 only. It does not write the calibration registers.
+The firmware polls registers 0 and 1. It does not write the calibration registers. The only scale write is the peel in the section above.
 
 ## N4D8B08
 
@@ -133,21 +141,24 @@ The inputs are NPN. Function `0x03` reads them. `0x0000` is off and `0x0001` is 
 | Green, start | 1 | `0x0081` |
 | Red, stop | 2 | `0x0082` |
 
-Use the input terminal legend printed on the module. A press has to read `0x0001`. The firmware accepts the press after two fresh on polls and does not repeat it while the button is held. Green starts a batch only from the dashboard or Auto, and only when the machine is idle, armed, and the weight is ready. Red stops the automatic cycle. During manual, red leaves manual and forces the outputs off. Neither button clears a fault.
+Use the input terminal legend printed on the module. A press has to read `0x0001`. The firmware accepts the press after two fresh on polls and does not repeat it while the button is held. A batch starts by itself when the machine is tared, the weight is at or above the target, and the reading is stable. Green is not required. Red stops the automatic cycle and drops the outputs. It does not run the timed door close. During manual, red leaves manual and forces the outputs off. Neither button clears a fault.
 
 The hardware emergency stop stays off this module and off the ESP32.
 
 ### Outputs
 
-On this machine the three relay commands are:
+On this machine the four relay commands are:
 
 | Output | Bit | Register |
 |---|---:|---|
 | DO1 shredder | 0 | `0x0001` |
 | DO2 grinder | 1 | `0x0002` |
-| DO3 door open | 2 | `0x0003` |
+| DO3 door forward | 2 | `0x0003` |
+| DO4 door reverse | 3 | `0x0004` |
 
-The firmware writes each channel with function `0x06`. Bit 0 is register `0x0001` (shredder), bit 1 is register `0x0002` (grinder), and bit 2 is register `0x0003` (door open). A set bit sends data `0x0100` (open). A clear bit sends data `0x0200` (close). Each write is one request and one reply, and each is tried three times. The three-channel image is sent when it changes and about every 500 ms. A failed write is not stored as a known image. The I/O link goes lost, and the machine uses the existing I/O-link fault. The firmware does not send function `0x0F`.
+The firmware writes each channel with function `0x06`. Bit 0 is register `0x0001` (shredder), bit 1 is register `0x0002` (grinder), bit 2 is register `0x0003` (door forward), and bit 3 is register `0x0004` (door reverse). A set bit sends data `0x0100` (open). A clear bit sends data `0x0200` (close). Each write is one request and one reply, and each is tried three times. The four-channel image is sent when it changes and about every 500 ms. A failed write is not stored as a known image. The I/O link goes lost, and the machine uses the existing I/O-link fault. The firmware does not send function `0x0F`.
+
+Door forward and door reverse are never both on. Before a direction change the firmware turns both off, then waits the door dead time before the new direction. The default dead time is 500 ms. That number is a placeholder and is marked TBD. It has not been measured. The electrical interlock and any relay ratings are outside this firmware. The door has no position feedback. Travel times are placeholders: door forward 2000 ms, door close and boot homing 4000 ms, manual door 2000 ms.
 
 The command sheet also documents function `0x10` on channel registers `0x0001` through `0x0008`. This firmware sends `0x06` only. The data field is two bytes: the high byte is the command and the low byte is the delay, used only by delay mode.
 

@@ -19,7 +19,7 @@
 
 static const char *TAG = "hmi";
 
-#define HMI_PERIOD_MS 10
+#define HMI_PERIOD_MS 33
 
 void hmi_task(void *arg);
 
@@ -46,6 +46,8 @@ static ui_view_t current_view(uint32_t now) {
     view.stopped = machine.stopped;
     view.cycle_complete = machine.cycle_complete;
     view.scale_warning = machine.scale_warning;
+    view.tared = machine.tared;
+    view.empty_scale = machine.empty_scale;
     view.grams = view.scale_ok ? scale.grams : machine.latest_g;
     view.shredder = machine.outputs.shredder;
     view.grinder = machine.outputs.grinder;
@@ -107,8 +109,8 @@ void hmi_task(void *arg) {
 
     encoder_decode_t decoder;
     encoder_decode_init(&decoder);
-    start_button_t ok_button;
-    start_button_init(&ok_button);
+    ko_button_t ok_button;
+    ko_button_init(&ok_button);
     panel_buttons_t panel;
     panel_buttons_init(&panel);
     uint32_t last_ms = now_ms();
@@ -128,10 +130,16 @@ void hmi_task(void *arg) {
         uint32_t now = now_ms();
         feed(&decoder, &ui, &last_ms, now, latest.a, latest.b, latest.sw);
 
-        if (start_button_step(&ok_button, now, encoder_hw_start_level())) {
+        ko_press_t ko = ko_button_step(&ok_button, now, encoder_hw_start_level(),
+                                       device_profile()->timing.long_press_ms);
+        if (ko != KO_NONE) {
             ui_view_t view = current_view(now);
             operator_event_t command = {.type = CMD_NONE, .level = false};
-            ui_on_confirm(&ui, &view, &command);
+            if (ko == KO_LONG) {
+                ui_on_ko_long(&ui, &view, &command);
+            } else {
+                ui_on_confirm(&ui, &view, &command);
+            }
             send_command(&command);
         }
 

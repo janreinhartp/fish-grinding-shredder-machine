@@ -7,8 +7,8 @@ Machine-specific notes for the N4D8B08 I/O module. The manufacturer's facts are 
 | Item | Value | Source in firmware |
 |---|---|---|
 | Slave ID | 2 (DIP A1 on, others off) | `main/device/profile.c`, `.io.slave` |
-| Outputs | Shredder = bit 0, grinder = bit 1, door open = bit 2 | `main/modbus/modbus_task.c` |
-| Output write | Function `0x06` on registers `0x0001` (shredder), `0x0002` (grinder), and `0x0003` (door). Data `0x0100` open, `0x0200` close. Three attempts per channel. Rewritten about every 500 ms and on every change. Function `0x0F` is not sent. | `profile.c`, `modbus_task.c`, `output_write.c` |
+| Outputs | Shredder = bit 0, grinder = bit 1, door forward = bit 2, door reverse = bit 3 | `main/modbus/modbus_task.c` |
+| Output write | Function `0x06` on registers `0x0001` (shredder), `0x0002` (grinder), `0x0003` (door forward), and `0x0004` (door reverse). Data `0x0100` open, `0x0200` close. Three attempts per channel. Rewritten about every 500 ms and on every change. Function `0x0F` is not sent. Forward and reverse are never both on. A direction change waits `door_dead_time_ms` with both off. The default 500 ms is a placeholder, marked TBD, and is not measured. | `profile.c`, `modbus_task.c`, `output_write.c` |
 | Inputs | Function `0x03`, registers `0x0081` (green) and `0x0082` (red), `0x0001` = pressed | `profile.c`, `modbus_task.c` |
 | Input-to-output relationship | At boot, before any channel write: function `0x06` register `0x0000` data `0x0800` (close all, three attempts), then function `0x06` register `0x00FD` data `0x0000` (unlink, three attempts), then function `0x03` read-back. Faults if the read-back is not `0x0000`. On a later I/O-link recovery: unlink and read-back only. `0x00FE` is never written. | `profile.c`, `modbus_task.c`, `boot_link.c` |
 
@@ -18,7 +18,7 @@ The output command now follows the datasheet. Relay contact state is still a ben
 
 | Topic | Datasheet | Firmware | Status |
 |---|---|---|---|
-| Output write | `0x06` or `0x10` on channel registers `0x0001` to `0x0008`, command in the data field. Function `0x0F` is not documented. | Sends `0x06` with `0x0100` or `0x0200` on `0x0001` to `0x0003`. | **Matches the datasheet command. Unverified on the bench.** Relay state and I/O link OK still need a flash. |
+| Output write | `0x06` or `0x10` on channel registers `0x0001` to `0x0008`, command in the data field. Function `0x0F` is not documented. | Sends `0x06` with `0x0100` or `0x0200` on `0x0001` to `0x0004`. | **Matches the datasheet command. Unverified on the bench.** Relay state and I/O link OK still need a flash. Channel 4 is door reverse. The firmware interlock never energizes forward and reverse together. |
 | Output meaning | `0x0000` = relay close, `0x0001` = relay open. | Bit 1 = on (energize). | **Unverified.** Measure which contact state each bit produces. |
 | Inputs | `0x0001` = on, NPN. | Same. | Matches. |
 | Relationship `0x00FD` | Default `0x0001` self-locking. A factory reset restores it. | Boot writes `0x0000` after close-all, then reads it back. Link recovery writes `0x0000` again and reads it back. Faults if the read-back is not `0x0000` and sends no channel write until it is. A failed read sends no channel write. Never writes `0x00FE`. | **Decision reversed 2026-12-10.** The piaya firmware does this and works on its bench, so the relationship is `0x0000` before any button is wired. Read-back on this machine is still unmeasured. |
